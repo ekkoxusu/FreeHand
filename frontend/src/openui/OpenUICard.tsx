@@ -2,6 +2,7 @@ import { createLibrary, Renderer } from "@openuidev/react-lang";
 import { openuiChatLibrary } from "@openuidev/react-ui";
 import names from "./library.json";
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { useI18n } from "../i18n";
 
 export const uiLibrary = createLibrary({
   components: names
@@ -63,10 +64,11 @@ export function OpenUICard({
   title?: string;
   onAction: (event: OpenUIActionEvent) => void;
 }) {
+  const { t } = useI18n();
   if (!lang || !lang.trim()) return null;
   const fallback = (
     <div className="card-fallback">
-      <div className="card-fallback-title">卡片渲染失败，已降级显示 OpenUI 源码</div>
+      <div className="card-fallback-title">{t("OpenUI card failed to render; showing the OpenUI source instead")}</div>
       {title ? <div className="card-fallback-sub">{title}</div> : null}
       <pre>{lang}</pre>
     </div>

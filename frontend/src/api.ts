@@ -30,11 +30,15 @@ export class ApiClientError extends Error {
   }
 }
 
-export async function apiGet<T = any>(path: string): Promise<T> {
-  const res = await fetch(path, { headers: authHeaders() });
+async function parse(res: Response): Promise<any> {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new ApiClientError(res.status, data);
-  return data as T;
+  return data;
+}
+
+export async function apiGet<T = any>(path: string): Promise<T> {
+  const res = await fetch(path, { headers: authHeaders() });
+  return parse(res) as Promise<T>;
 }
 
 export async function apiPost<T = any>(path: string, body: any = {}): Promise<T> {
@@ -43,14 +47,15 @@ export async function apiPost<T = any>(path: string, body: any = {}): Promise<T>
     headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(body),
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiClientError(res.status, data);
-  return data as T;
+  return parse(res) as Promise<T>;
 }
 
 export async function apiBlob(path: string): Promise<Blob> {
   const res = await fetch(path, { headers: authHeaders() });
-  if (!res.ok) throw new Error(`Download failed (${res.status})`);
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new ApiClientError(res.status, data);
+  }
   return res.blob();
 }
 
@@ -58,8 +63,31 @@ export function assetUrl(sessionId: string, picture: string, ticket: string): st
   return `/api/sessions/${encodeURIComponent(sessionId)}/images/${encodeURIComponent(picture)}?ticket=${encodeURIComponent(ticket)}`;
 }
 
+export function ticketUrl(path: string, ticket: string): string {
+  return `${path}${path.includes("?") ? "&" : "?"}ticket=${encodeURIComponent(ticket)}`;
+}
+
 export function errorText(e: unknown): string {
   if (e instanceof ApiClientError) return e.message;
   if (e instanceof Error) return e.message;
   return String(e);
+}
+
+export function saveBlob(blob: Blob, name: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function copyText(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    throw new Error("Could not reach the clipboard");
+  }
 }

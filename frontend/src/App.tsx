@@ -1,40 +1,104 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGet, apiPost, bootstrapToken, ApiClientError, errorText } from "./api";
 import { Sidebar } from "./components/Sidebar";
 import { Chat } from "./components/Chat";
 import { SettingsPanel } from "./components/Settings";
 import { WorkbenchPanel } from "./components/Workbench";
+import { I18nProvider, useI18n } from "./i18n";
 
 type View = "chat" | "settings" | "workbench";
 
+function resolveTheme(theme: string): "dark" | "light" {
+  if (theme === "light") return "light";
+  if (theme === "dark") return "dark";
+  return window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+}
+
 function applyTheme(theme: string) {
-  const resolved =
-    theme === "system"
-      ? window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches
-        ? "light"
-        : "dark"
-      : theme === "light"
-        ? "light"
-        : "dark";
+  const resolved = resolveTheme(theme);
   document.documentElement.setAttribute("data-theme", resolved);
   document.documentElement.setAttribute("data-openui-theme", resolved);
 }
 
-export default function App() {
-  const [hasToken] = useState(() => Boolean(bootstrapToken()));
+function TokenGate() {
+  const { t, lang, setLang } = useI18n();
   const [tokenInput, setTokenInput] = useState("");
+  return (
+    <div className="token-gate">
+      <div className="token-card">
+        <div className="token-row">
+          <div className="brand big">
+            <span className="brand-mark">F</span>
+            <span className="brand-name">FreeHand</span>
+          </div>
+          <button className="ghost small" onClick={() => setLang(lang === "zh" ? "en" : "zh")}>
+            {lang === "zh" ? "English" : "简体中文"}
+          </button>
+        </div>
+        <h1>{lang === "zh" ? "需要访问令牌" : "Access token required"}</h1>
+        <p className="muted">
+          {lang === "zh"
+            ? "请使用启动服务时打印的地址（带 ?token=…）打开本页面，或在此粘贴令牌。"
+            : "Open this page with the address freehand printed (with ?token=…), or paste the token here."}
+        </p>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!tokenInput.trim()) return;
+            localStorage.setItem("freehand.token", tokenInput.trim());
+            window.location.reload();
+          }}
+        >
+          <input
+            value={tokenInput}
+            onChange={(e) => setTokenInput(e.target.value)}
+            placeholder={lang === "zh" ? "粘贴访问令牌" : "Paste access token"}
+            autoFocus
+          />
+          <button className="primary" type="submit">
+            {t("Sign in")}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function AppInner() {
+  const { t, lang, setLang } = useI18n();
+  const [hasToken] = useState(() => Boolean(bootstrapToken()));
   const [overview, setOverview] = useState<any>(null);
-  const [activeId, setActiveId] = useState<string | null>(() => localStorage.getItem("freehand.session") || null);
-  const [view, setView] = useState<View>("chat");
+  const [activeId, setActiveIdState] = useState<string | null>(
+    () => {
+      const hash = window.location.hash.slice(1);
+      return hash || localStorage.getItem("freehand.session") || localStorage.getItem("freehand.lastSession") || null;
+    },
+  );
+  const [view, setView] = useState<View>(() => (window.location.hash === "#settings" ? "settings" : "chat"));
   const [error, setError] = useState("");
+  const [settingsValues, setSettingsValues] = useState<any>({});
+  const [theme, setTheme] = useState<string>("dark");
+  const [pendingWorkbenchFile, setPendingWorkbenchFile] = useState<{ sessionId: string; path: string } | null>(null);
+
+  const setActiveId = useCallback((id: string | null) => {
+    setActiveIdState(id);
+    if (id) {
+      localStorage.setItem("freehand.session", id);
+      localStorage.setItem("freehand.lastSession", id);
+      window.history.replaceState(null, "", `#${id}`);
+    } else {
+      localStorage.removeItem("freehand.session");
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  }, []);
 
   const refreshOverview = useCallback(async () => {
     try {
-      const data = await apiGet("/api/state?projects=80&all_no_project=1");
+      const data = await apiGet("/api/state?projects=100&all_no_project=1");
       setOverview(data);
       setError("");
     } catch (e) {
-      if (e instanceof ApiClientError && e.status === 403) {
+      if (e instanceof ApiClientError && (e.status === 403 || e.status === 401)) {
         localStorage.removeItem("freehand.token");
         window.location.reload();
       } else {
@@ -43,23 +107,69 @@ export default function App() {
     }
   }, []);
 
+  const refreshSettings = useCallback(async () => {
+    try {
+      const data = await apiGet("/api/settings");
+      setSettingsValues(data.values || {});
+      const next = data.values?.web_theme || data.theme || "dark";
+      setTheme(next);
+      applyTheme(next);
+    } catch {
+      // keep current appearance when settings cannot be read
+    }
+  }, []);
+
   useEffect(() => {
     if (!hasToken) return;
     void refreshOverview();
-    apiGet("/api/settings")
-      .then((d) => {
-        const theme = d.values?.web_theme || "dark";
-        applyTheme(theme);
-      })
-      .catch(() => applyTheme("dark"));
-    const timer = setInterval(() => void refreshOverview(), 12000);
+    void refreshSettings();
+    const timer = setInterval(() => {
+      if (!document.hidden) void refreshOverview();
+    }, 8000);
     return () => clearInterval(timer);
-  }, [hasToken, refreshOverview]);
+  }, [hasToken, refreshOverview, refreshSettings]);
 
   useEffect(() => {
-    if (activeId) localStorage.setItem("freehand.session", activeId);
-    else localStorage.removeItem("freehand.session");
-  }, [activeId]);
+    const onOpenFile = (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      if (detail?.path) {
+        setPendingWorkbenchFile({ sessionId: detail.sessionId || activeId || "", path: detail.path });
+        setView("workbench");
+      }
+    };
+    const onNewChat = () => {
+      const projects = Array.isArray(overview?.projects) ? overview.projects : [];
+      const cwd = projects.find((p: any) => p.path && !p.missing)?.path || undefined;
+      void createSessionRef.current(cwd);
+    };
+    window.addEventListener("freehand-open-file", onOpenFile);
+    window.addEventListener("freehand-new-chat", onNewChat);
+    return () => {
+      window.removeEventListener("freehand-open-file", onOpenFile);
+      window.removeEventListener("freehand-new-chat", onNewChat);
+    };
+  }, [activeId, overview]);
+
+  useEffect(() => {
+    if (theme !== "system") return;
+    const mq = window.matchMedia?.("(prefers-color-scheme: light)");
+    if (!mq) return;
+    const onChange = () => applyTheme("system");
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, [theme]);
+
+  useEffect(() => {
+    const onHash = () => {
+      const id = window.location.hash.slice(1);
+      if (id && id !== "settings" && id !== activeId) {
+        setActiveId(id);
+        setView("chat");
+      }
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [activeId, setActiveId]);
 
   const selectSession = (id: string) => {
     setActiveId(id);
@@ -70,9 +180,6 @@ export default function App() {
     if (!data) return null;
     if (Array.isArray(data.pinned) && data.pinned[0]?.id) return data.pinned[0].id;
     for (const p of data.projects || []) {
-      if (Array.isArray(p.sessions) && p.sessions[0]?.id) return p.sessions[0].id;
-    }
-    for (const p of data.projects || []) {
       if (Array.isArray(p.sessions) && p.sessions.length) return p.sessions[0].id;
     }
     return data.no_project?.sessions?.[0]?.id || null;
@@ -80,7 +187,7 @@ export default function App() {
 
   const handleSessionDeleted = useCallback(async () => {
     try {
-      const data = await apiGet("/api/state?projects=80&all_no_project=1");
+      const data = await apiGet("/api/state?projects=100&all_no_project=1");
       setOverview(data);
       setActiveId(firstSessionId(data));
       setView("chat");
@@ -88,72 +195,90 @@ export default function App() {
       setActiveId(null);
       setView("chat");
     }
+  }, [setActiveId]);
+
+  const createSession = useCallback(
+    async (cwd?: string | null, worktree?: any) => {
+      setError("");
+      const makeBody = () => {
+        if (worktree) return { cwd, worktree };
+        if (cwd === null) return { no_project: true };
+        if (cwd) return { cwd };
+        return {};
+      };
+      try {
+        let res;
+        try {
+          res = await apiPost("/api/sessions", makeBody());
+        } catch (e) {
+          if (e instanceof ApiClientError && e.body?.code === "needs_trust") {
+            const folder = e.body?.project || e.body?.cwd || cwd || "";
+            const message =
+              lang === "zh"
+                ? `是否信任文件夹 ${folder}？信任后会读取其中的 AGENTS.md 和项目技能。`
+                : `Trust the files in ${folder}? FreeHand will read its AGENTS.md and project skills.`;
+            if (!window.confirm(message)) return;
+            await apiPost("/api/trust", { cwd: folder, trusted: true });
+            res = await apiPost("/api/sessions", makeBody());
+          } else {
+            throw e;
+          }
+        }
+        if (res?.id) {
+          setActiveId(res.id);
+          setView("chat");
+          await refreshOverview();
+        }
+      } catch (e) {
+        setError(errorText(e));
+      }
+    },
+    [lang, refreshOverview, setActiveId],
+  );
+
+  const createSessionRef = useRef(createSession);
+  useEffect(() => {
+    createSessionRef.current = createSession;
+  }, [createSession]);
+
+  const addProject = useCallback(
+    async (path?: string) => {
+      const label = path ?? window.prompt(t("Add a project"), localStorage.getItem("freehand.cwd") || "");
+      if (!label || !label.trim()) return;
+      try {
+        const res = await apiPost("/api/projects", { path: label.trim() });
+        localStorage.setItem("freehand.cwd", res.path);
+        await refreshOverview();
+      } catch (e) {
+        setError(errorText(e));
+      }
+    },
+    [refreshOverview, t],
+  );
+
+  const hideProject = useCallback(
+    async (path: string) => {
+      try {
+        await apiPost("/api/projects", { path, remove: true });
+        await refreshOverview();
+      } catch (e) {
+        setError(errorText(e));
+      }
+    },
+    [refreshOverview],
+  );
+
+  const handleThemeChange = useCallback((next: string) => {
+    setTheme(next);
+    applyTheme(next);
   }, []);
 
-  const createSession = async (cwd?: string | null) => {
-    setError("");
-    const makeBody = () => (cwd === null ? { no_project: true } : cwd ? { cwd } : {});
-    try {
-      let res;
-      try {
-        res = await apiPost("/api/sessions", makeBody());
-      } catch (e) {
-        if (e instanceof ApiClientError && e.body?.code === "needs_trust") {
-          const folder = e.body?.project || cwd || "";
-          const ok = window.confirm(`是否信任文件夹 ${folder}？信任后会读取其中的 AGENTS.md 和项目技能。`);
-          if (!ok) return;
-          await apiPost("/api/trust", { cwd: folder, trusted: true });
-          res = await apiPost("/api/sessions", makeBody());
-        } else {
-          throw e;
-        }
-      }
-      if (res?.id) {
-        setActiveId(res.id);
-        setView("chat");
-        await refreshOverview();
-      }
-    } catch (e) {
-      setError(errorText(e));
-    }
-  };
+  if (!hasToken) return <TokenGate />;
 
-  const handleMetaChanged = useCallback(() => {
-    void refreshOverview();
-  }, [refreshOverview]);
-
-  if (!hasToken) {
-    return (
-      <div className="token-gate">
-        <div className="token-card">
-          <div className="brand big">
-            <span className="brand-mark">F</span>
-            <span className="brand-name">FreeHand</span>
-          </div>
-          <h1>需要访问令牌</h1>
-          <p className="muted">请使用启动服务时打印的地址（带 ?token=…）打开本页面，或在此粘贴令牌。</p>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!tokenInput.trim()) return;
-              localStorage.setItem("freehand.token", tokenInput.trim());
-              window.location.reload();
-            }}
-          >
-            <input
-              value={tokenInput}
-              onChange={(e) => setTokenInput(e.target.value)}
-              placeholder="粘贴访问令牌"
-              autoFocus
-            />
-            <button className="primary" type="submit">
-              进入
-            </button>
-          </form>
-        </div>
-      </div>
-    );
-  }
+  const firstProject = (() => {
+    const projects = Array.isArray(overview?.projects) ? overview.projects : [];
+    return projects.find((p: any) => p.path && !p.missing)?.path || undefined;
+  })();
 
   return (
     <div className="app-shell">
@@ -164,55 +289,134 @@ export default function App() {
         onNew={(cwd) => void createSession(cwd)}
         onRefresh={() => void refreshOverview()}
         onOpenSettings={() => setView("settings")}
+        onAddProject={(path) => void addProject(path)}
+        onHideProject={(path) => void hideProject(path)}
+        onRename={async (id, title) => {
+          try {
+            await apiPost(`/api/sessions/${encodeURIComponent(id)}/title`, { title });
+            await refreshOverview();
+          } catch (e) {
+            setError(errorText(e));
+          }
+        }}
+        onFlag={async (id, name, on) => {
+          try {
+            await apiPost(`/api/sessions/${encodeURIComponent(id)}/flag`, { name, on });
+            await refreshOverview();
+          } catch (e) {
+            setError(errorText(e));
+          }
+        }}
+        onDelete={async (id) => {
+          try {
+            await apiPost(`/api/sessions/${encodeURIComponent(id)}/delete`, {});
+            if (id === activeId) await handleSessionDeleted();
+            else await refreshOverview();
+          } catch (e) {
+            setError(errorText(e));
+          }
+        }}
+        onExport={async (id, format) => {
+          try {
+            const blob = await (await fetch(`/api/sessions/${encodeURIComponent(id)}/export?format=${format}`, {
+              headers: { Authorization: `Bearer ${localStorage.getItem("freehand.token") || ""}` },
+            })).blob();
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `freehand-${id}.${format}`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          } catch (e) {
+            setError(errorText(e));
+          }
+        }}
+        onLanguage={(next) => setLang(next)}
       />
       <main className="main-area">
-        {error ? <div className="error-banner app-error">{error}</div> : null}
-        {activeId ? (
-          <div className="view-tabs">
-            <button className={view === "chat" ? "view-tab active" : "view-tab"} onClick={() => setView("chat")}>
-              对话
-            </button>
-            <button
-              className={view === "workbench" ? "view-tab active" : "view-tab"}
-              onClick={() => setView("workbench")}
-            >
-              工作台
-            </button>
-            <button
-              className={view === "settings" ? "view-tab active" : "view-tab"}
-              onClick={() => setView("settings")}
-            >
-              设置
+        {error ? (
+          <div className="error-banner app-error">
+            {error}
+            <button className="mini-btn" onClick={() => setError("")}>
+              ✕
             </button>
           </div>
         ) : null}
+        <div className="view-tabs">
+          <button className={view === "chat" ? "view-tab active" : "view-tab"} onClick={() => setView("chat")}>
+            {t("Chat")}
+          </button>
+          <button
+            className={view === "workbench" ? "view-tab active" : "view-tab"}
+            onClick={() => setView("workbench")}
+          >
+            {t("Workbench")}
+          </button>
+          <button
+            className={view === "settings" ? "view-tab active" : "view-tab"}
+            onClick={() => setView("settings")}
+          >
+            {t("Settings")}
+          </button>
+        </div>
         {view === "settings" ? (
           <SettingsPanel
-            onClose={() => setView(activeId ? "chat" : "settings")}
-            onThemeChange={applyTheme}
-            onSettingsChange={() => void refreshOverview()}
+            onClose={() => setView(activeId ? "chat" : "chat")}
+            onThemeChange={handleThemeChange}
+            onLanguageChange={setLang}
+            lang={lang}
+            settingsValues={settingsValues}
+            onSettingsChange={() => {
+              void refreshOverview();
+              void refreshSettings();
+            }}
           />
-        ) : view === "workbench" && activeId ? (
-          <WorkbenchPanel sessionId={activeId} onClose={() => setView("chat")} />
+        ) : view === "workbench" ? (
+          <WorkbenchPanel
+            sessionId={activeId}
+            onClose={() => setView("chat")}
+            onSessionCreated={(id) => {
+              setActiveId(id);
+              void refreshOverview();
+            }}
+            pendingFile={pendingWorkbenchFile}
+            onPendingFileHandled={() => setPendingWorkbenchFile(null)}
+          />
         ) : activeId ? (
           <Chat
             sessionId={activeId}
-            onSessionMetaChanged={handleMetaChanged}
+            onSessionMetaChanged={() => void refreshOverview()}
             onTitleChanged={() => void refreshOverview()}
             onSessionDeleted={() => void handleSessionDeleted()}
+            onOpenSettings={() => setView("settings")}
+            settingsValues={settingsValues}
           />
         ) : (
           <div className="welcome-main">
             <div className="welcome-card">
-              <h1>FreeHand</h1>
-              <p>选择左侧对话，或新建一个对话开始。支持 AG-UI 流式对话与 OpenUI 可操作卡片。</p>
-              <button className="primary" onClick={() => void createSession(undefined)}>
-                开始新对话
+              <div className="brand big">
+                <span className="brand-mark">F</span>
+                <span className="brand-name">FreeHand</span>
+              </div>
+              <h1>{t("Give the model a freehand.")}</h1>
+              <p>{t("Your model. Your files. Room to get things done.")}</p>
+              <button className="primary" onClick={() => void createSession(firstProject ?? undefined)}>
+                {t("Start a new conversation")}
               </button>
             </div>
           </div>
         )}
       </main>
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <I18nProvider>
+      <AppInner />
+    </I18nProvider>
   );
 }
