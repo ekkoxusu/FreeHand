@@ -58,6 +58,7 @@ try:                                   # imported as freehand.runtime.agent
     from . import shellenv as _shellenv
     from . import calltrace as _trace
     from . import imagefiles as _images
+    from .openui_prompt import OPENUI_PROMPT
 except ImportError:                    # run as a script (container mode): its own directory holds the siblings
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import auth as _auth  # noqa: E402
@@ -67,6 +68,7 @@ except ImportError:                    # run as a script (container mode): its o
     import shellenv as _shellenv  # noqa: E402
     import calltrace as _trace  # noqa: E402
     import imagefiles as _images  # noqa: E402
+    from openui_prompt import OPENUI_PROMPT  # noqa: E402
 # Re-exported: the stream helpers live with the providers.
 StreamFailure, StreamInterrupted = _providers.StreamFailure, _providers.StreamInterrupted
 iter_sse, read_stream = _providers.iter_sse, _providers.read_stream
@@ -204,6 +206,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "reasoning_summary": None,
     "service_tier": None,
     "progress_updates": False,
+    "ui_tool": False,
     "max_output_tokens": None,
     "parallel_tool_calls": True,
     "keep_reasoning_items": True,
@@ -243,6 +246,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "reasoning_summary": "auto | concise | detailed: ask for reasoning summaries to show the person; null = none",
         "service_tier": "openai-responses: processing tier sent unchanged, e.g. priority; null = omit the field",
         "progress_updates": "progress instructions and bounded silence reminders; interactive sessions default to true",
+        "ui_tool": "web/AG-UI chat sessions: register the render_ui tool (openui-lang cards); false to turn it off",
         "max_output_tokens": "cap on output tokens per model call; null = no cap",
         "parallel_tool_calls": "whether the model may emit several tool calls in one turn (they run in order)",
         "keep_reasoning_items": "keep encrypted reasoning items in the transcript (continuity of reasoning across turns)",
@@ -278,9 +282,37 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
 }
 
-def tool_specs(user: str = "root", *, interactive: bool = True) -> list[dict[str, Any]]:
-    """The one tool, bash. Its description names the account commands run as (root in most task containers)."""
+UI_TOOL_NOTE = ("\n## Interactive UI cards\n\n"
+                "You can show an interactive UI card in the user's web chat by calling the render_ui tool with a valid "
+                "openui-lang program as its `openui` argument. The tool only displays the card; after it returns, "
+                "continue with your text reply. Use a card when a visual, structured or interactive answer helps.\n")
+
+
+def _render_ui_spec() -> dict[str, Any]:
+    return {
+        "type": "function",
+        "name": "render_ui",
+        "description": OPENUI_PROMPT.strip(),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "openui": {"type": "string",
+                           "description": "Valid openui-lang program defining root = Card(...). No markdown fences."},
+                "title": {"type": "string", "description": "Optional short title for the card."},
+            },
+            "required": ["openui"],
+            "additionalProperties": False,
+        },
+    }
+
+
+def tool_specs(user: str = "root", *, interactive: bool = True, ui_tool: bool = False) -> list[dict[str, Any]]:
+    """The one tool, bash. Its description names the account commands run as (root in most task containers).
+
+    Web/AG-UI chat sessions (ui_tool=True) also get render_ui, which renders an openui-lang card in the React UI."""
     specs = _tool_specs(user)
+    if ui_tool:
+        specs.append(_render_ui_spec())
     if not interactive:
         return specs
     params = specs[0]["parameters"]
@@ -373,7 +405,7 @@ def image_part(data: bytes) -> dict[str, Any] | None:
             "detail": "auto"}
 
 
-REQUIRED_ARGS = {"bash": ("command",)}
+REQUIRED_ARGS = {"bash": ("command",), "render_ui": ("openui",)}
 NO_RESULT = "[harness] this tool call has no result: the agent process stopped before it returned"
 # The APIs' answers to a tool call without a result (Messages, Responses, Chat Completions).
 UNPAIRED = re.compile(r"`tool_use` ids were found without `tool_result` blocks|No tool output found for function call|"
@@ -391,6 +423,11 @@ def invalid_arguments(name: str | None, args: Any) -> str | None:
     t = args.get("timeout_s") if name == "bash" else None
     if t is not None and not (isinstance(t, (int, float)) or (isinstance(t, str) and t.strip().isdigit())):
         return "bash: timeout_s must be a number of seconds; nothing was run"
+    if name == "render_ui":
+        if not str(args.get("openui") or "").strip():
+            return "render_ui: openui must be a non-empty openui-lang program; nothing was rendered"
+        if "title" in args and args["title"] is not None and not isinstance(args["title"], str):
+            return "render_ui: title must be a string; nothing was rendered"
     return None
 
 
@@ -783,7 +820,7 @@ class Agent:
 
     @property
     def tools(self) -> list[dict[str, Any]]:
-        return tool_specs(self.user, interactive=self._interactive)
+        return tool_specs(self.user, interactive=self._interactive, ui_tool=bool(self.cfg.get("ui_tool")))
 
     # ---- files -------------------------------------------------------------------------------------------------- #
     def log(self, msg: str) -> None:
@@ -946,6 +983,8 @@ class Agent:
                        .replace("{image_part}", self.provider.image_part))
         if self.cfg.get("progress_updates") is True:
             self.prompt += _progress.PROMPT
+        if self.cfg.get("ui_tool") is True:
+            self.prompt = self.prompt.replace("Tool: bash.", "Tools: bash, render_ui.") + UI_TOOL_NOTE
 
     def switch_api(self, model: str, provider: str, **settings: Any) -> None:
         """Interactive, between turns: move the session to another API (a /model pick of a model that another API
@@ -1586,6 +1625,15 @@ class Agent:
     def out_path(self, k: int) -> Path:
         return self.out_dir / f"t{self.meta['turn']:03d}_c{k}.txt"
 
+    def tool_render_ui(self, args: dict[str, Any]) -> str:
+        """Render an OpenUI Lang card in the React/AG-UI chat; validation happens in the front-end renderer."""
+        openui = args.get("openui")
+        if not isinstance(openui, str) or not openui.strip():
+            return "render_ui: openui must be a non-empty openui-lang program; nothing was rendered"
+        title = args.get("title")
+        self.journal("tool_result", tool="render_ui", title=str(title or "")[:120], chars=len(openui))
+        return "UI card submitted for rendering in the user's chat. Continue with your text reply."
+
     def tool_bash(self, args: dict[str, Any], k: int) -> str:
         gate = self.tools_gate
         while gate is not None and not gate.wait(0.2):   # no command before the snapshot it could be undone to
@@ -2045,6 +2093,8 @@ class Agent:
                     try:
                         if name == "bash":
                             result = self.tool_bash(args, k)
+                        elif name == "render_ui" and self.cfg.get("ui_tool") is True:
+                            result = self.tool_render_ui(args)
                         else:
                             result = f"unknown tool {name}"
                     except Cancelled:

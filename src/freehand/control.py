@@ -241,6 +241,10 @@ def history(d: Path, records: list[dict[str, Any]] | None = None, first: int = 0
             out.append({"type": "turn_end", "status": e["status"], "summary": e["summary"], "at": e.get("ts")})
         elif k == "changes":
             out.append({"type": "changes", "files": e["files"], "commit": e.get("commit"), "to": e.get("to")})
+        elif k == "render_ui":
+            r = e.get("result") or {}
+            out.append({"type": "render_ui", "args": e.get("args") or {}, "done": bool(r), "ok": True,
+                        "status": "", "at": r.get("ts")})
         elif k in ("bash", "apply_patch", "view_image"):
             r = e.get("result") or {}
             args = e["args"] if "_truncated" not in e["args"] else {"command": e["args"]["_truncated"]}

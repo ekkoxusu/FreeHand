@@ -1022,8 +1022,18 @@ class Chat:
         headers = {"Content-Type": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        if "openrouter.ai" in (urllib.parse.urlparse(str(agent.cfg["api_base"])).hostname or "").lower():
+        host = (urllib.parse.urlparse(str(agent.cfg["api_base"])).hostname or "").lower()
+        if "openrouter.ai" in host:
             headers["x-session-id"] = str(uuid.UUID(agent.meta["session_id"]))
+        if host == "opencode.ai" or host.endswith(".opencode.ai"):
+            # OpenCode Go routes requests by session; without this header it answers 400 MissingSessionID.
+            # Its Cloudflare front also refuses the default Python-urllib User-Agent (error 1010).
+            try:
+                session_id = str(uuid.UUID(str(agent.meta.get("session_id") or "")))
+            except (ValueError, TypeError):
+                session_id = uuid.uuid4().hex
+            headers["x-opencode-session"] = session_id
+            headers["User-Agent"] = getattr(agent, "user_agent", "freehand") or "freehand"
         url = str(agent.cfg["api_base"]).rstrip("/") + "/chat/completions"
         body = self.body(agent)
         agent.sending(body, "messages")

@@ -194,6 +194,26 @@ def load_settings() -> dict[str, Any]:
         return {}
 
 
+def ui_tool_enabled(session_dir: Path | None = None) -> bool:
+    """Whether web/AG-UI chat sessions register the render_ui tool (default on; env/config/settings can turn it off)."""
+    env = os.environ.get("FREEHAND_UI_TOOL")
+    if env is not None and env.strip():
+        return env.strip().lower() not in ("0", "false", "off", "no")
+    try:
+        if load_settings().get("ui_tool") is False:
+            return False
+    except Exception:  # noqa: BLE001
+        pass
+    if session_dir is not None:
+        try:
+            raw = json.loads((Path(session_dir) / "config.json").read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw.get("ui_tool") is False:
+                return False
+        except (OSError, ValueError):
+            pass
+    return True
+
+
 def gateway() -> dict[str, Any] | None:
     """The "gateway" setting: one service that serves GPT through the Responses API and Claude through the Messages
     API with one key (such as LiteLLM), e.g. {"api_base": "http://127.0.0.1:4000/v1", "api_key_env": "..."}.
@@ -590,6 +610,7 @@ def create(cwd: Path | None, *, interactive: bool, overrides: dict[str, Any] | N
     prompt += DISPLAY_NOTE if web else ""
     (d / "prompt.md").write_text(prompt + (INTERACTIVE_NOTE if interactive else ""), encoding="utf-8")
     config = new_config(cwd, interactive=interactive, overrides=overrides)
+    config["ui_tool"] = bool(ui_tool_enabled()) if web else False
     # Decided once, when the session starts: a folder the person has not said they trust keeps its AGENTS.md and
     # project skills out of the context, wherever the session was started from.
     # a worktree of a project (its own branch and folder) is trusted as the project's main folder is

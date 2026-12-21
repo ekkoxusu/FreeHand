@@ -34,8 +34,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from freehand import (__version__, attachments, connections, export, mcp, modelicons, session, ui, usercommands,
-                      workbench)
+from freehand import (__version__, agui, attachments, connections, export, mcp, modelicons, session, ui,
+                      usercommands, workbench)
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.html_preview import HTML_FILES, HTMLPreviews
 from freehand.runtime import auth, providers
@@ -43,11 +43,34 @@ from freehand.runtime.agent import plan_signs
 
 WEB = Path(__file__).resolve().parent / "web"
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-         ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
-# every file of the page, by the address it is asked for at, read once: the page a server hands out is the one it
-# was started with, so an update on disk does not pair a new page with the old API until the server restarts
+         ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+         ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+         ".webp": "image/webp", ".gif": "image/gif", ".ico": "image/x-icon", ".json": "application/json",
+         ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".map": "application/json"}
+# The built React page in web/ (index.html + assets/). Read once at startup so a page is always paired with the API
+# of the process that served it; missing files fall through to the API 404.
 STATIC = {"/" + ("" if p.name == "index.html" else p.name): (p.read_bytes(), TYPES[p.suffix])
           for p in sorted(WEB.iterdir()) if p.suffix in TYPES}
+
+
+def _static_file(path: str) -> tuple[bytes, str] | None:
+    """A file of the page (including Vite's assets/ subfolder), contained within web/; None when there is none."""
+    rel = path.lstrip("/") or "index.html"
+    try:
+        root = WEB.resolve()
+        p = (root / rel).resolve()
+        if p != root and root not in p.parents:
+            return None
+        if not p.is_file():
+            return None
+        kind = TYPES.get(p.suffix.lower())
+        if not kind:
+            return None
+        return p.read_bytes(), kind
+    except OSError:
+        return None
+
+
 def themed(page: bytes) -> bytes:
     """The page with the chosen theme already on it: the opening animation and the first paint come before the
     script that asks for the settings, and would otherwise be in the system's colours."""
@@ -57,7 +80,11 @@ def themed(page: bytes) -> bytes:
         theme = "dark"
     if theme not in ("light", "dark"):
         return page
-    return page.replace(b'<html lang="en">', b'<html lang="en" data-theme="' + theme.encode() + b'">', 1)
+    for lang in (b'en', b'zh-CN', b'zh'):
+        tag = b'<html lang="' + lang + b'">'
+        if tag in page:
+            return page.replace(tag, b'<html lang="' + lang + b'" data-theme="' + theme.encode() + b'">', 1)
+    return page
 
 
 PING_S = 15.0                  # a comment line this often keeps an idle event stream open through proxies and sleeps
@@ -74,7 +101,7 @@ PAGE_COMMANDS = ("new", "model", "effort", "diff", "undo", "rewind", "context", 
                  "skills", "login", "settings", "help", "pin", "archive")
 SETTINGS = {"show_thinking": (None, "titles", "full", "off"), "web_theme": (None, "system", "light", "dark"),
             "notify": (None, "bell", "system", "off"), "progress_updates": (None, False, True),
-            "next_question": (None, False, True)}
+            "next_question": (None, False, True), "ui_tool": (None, False, True)}
 KEYS = {name: (f"{spec['label']} API key", spec["provider"], spec["api_key_env"])
         for name, spec in session.SERVICES.items() if spec.get("api_key_env")}
 
@@ -236,9 +263,13 @@ class Hub:
 
     def __init__(self, cwd: Path) -> None:
         self.cwd = cwd.resolve()
-        self.token = secrets.token_urlsafe(24)
+        # Optional stable token (env or config.json) so AG-UI clients keep one address across restarts; default random.
+        fixed = os.environ.get("FREEHAND_WEB_TOKEN") or session.load_settings().get("web_token")
+        fixed = fixed.strip() if isinstance(fixed, str) else ""
+        self.token = fixed or secrets.token_urlsafe(24)
         self.tickets: dict[str, tuple[str, float]] = {}
         self.controllers: dict[str, Controller] = {}
+        self.agui_threads: dict[str, str] = {}       # AG-UI threadId -> FreeHand session id (when different)
         self.lock = threading.Lock()
         self._signin_lock = threading.Lock()
         self.signin: dict[str, Any] = {}             # the ChatGPT sign-in under way, if any: its address, how it ended
@@ -302,13 +333,24 @@ class Hub:
             return None
         return self.folder(data.get("cwd"))
 
+    def wire_controller(self, c: Controller) -> Controller:
+        """Apply the server's ui_tool setting (and matching prompt) to a controller the web server owns."""
+        try:
+            c.agent.cfg["ui_tool"] = bool(session.ui_tool_enabled(c.dir))
+            c.agent.load_prompt()
+        except Exception:  # noqa: BLE001  (a broken prompt/config must not break opening a session)
+            pass
+        return c
+
     def controller(self, sid: str) -> Controller:
         with self.lock:
             if sid not in self.controllers:
                 d = session.sessions_dir() / sid
                 if "/" in sid or sid in (".", "..") or not (d / "session.json").is_file():
                     raise ApiError(404, "No such session.")
-                self.controllers[sid] = Controller(d, Path(session.info(d).get("cwd") or self.cwd))
+                c = Controller(d, Path(session.info(d).get("cwd") or self.cwd))
+                self.controllers[sid] = c
+                self.wire_controller(c)
             return self.controllers[sid]
 
     def listed_sessions(self) -> list[dict[str, Any]]:
@@ -754,7 +796,9 @@ class Hub:
         if str(cwd) in ((session.load_settings().get("web_projects") or {}).get("hidden") or []):
             self.list_project(cwd, True)              # worked in again: it is a project of the sidebar again
         with self.lock:
-            self.controllers[d.name] = Controller(d, Path(session.info(d)["cwd"]))
+            c = Controller(d, Path(session.info(d)["cwd"]))
+            self.controllers[d.name] = c
+            self.wire_controller(c)
             return self.controllers[d.name]
 
 
@@ -855,22 +899,32 @@ class Handler(BaseHTTPRequestHandler):
                                                     "Content-Security-Policy": "sandbox; default-src 'none'; "
                                                                                "style-src 'unsafe-inline'"})
             return
-        if url.path in STATIC:
-            if url.path == "/" and "token" in query:
-                ok = hmac.compare_digest(query["token"].encode(), self.hub.token.encode())
-                if not ok:
-                    self.reply(403, b"This link is not valid for the running server.\n", "text/plain; charset=utf-8")
-                    return
-            data, kind = STATIC[url.path]
+        if url.path == "/" and "token" in query:
+            ok = hmac.compare_digest(query["token"].encode(), self.hub.token.encode())
+            if not ok:
+                self.reply(403, b"This link is not valid for the running server.\n", "text/plain; charset=utf-8")
+                return
+        if url.path == "/" or not url.path.startswith("/api"):
+            found = _static_file(url.path)
+            if found is not None:
+                data, kind = found
+                if url.path in ("/", "/index.html"):
+                    data = themed(data)
+                self.reply(200, data, kind, {
+                    "Content-Security-Policy": "default-src 'self'; script-src 'self'; img-src 'self' data: blob: "
+                                               # site icons of web links in replies
+                                               "https://www.google.com https://*.gstatic.com; "
+                                               "style-src 'self' 'unsafe-inline'; connect-src 'self'; "
+                                               "font-src 'self' data:; "
+                                               "frame-src 'self' blob: http://localhost:* http://127.0.0.1:*; "
+                                               "frame-ancestors 'none'"})
+                return
             if url.path == "/":
-                data = themed(data)
-            self.reply(200, data, kind, {
-                "Content-Security-Policy": "default-src 'self'; img-src 'self' data: blob: "
-                                           # site icons of web links in replies (md.js `webIcon`)
-                                           "https://www.google.com https://*.gstatic.com; "
-                                           "frame-src 'self' blob: http://localhost:* http://127.0.0.1:*; "
-                                           "frame-ancestors 'none'"})
-            return
+                self.reply(404, b"Web UI is not built. Run npm run build in frontend/.\n", "text/plain; charset=utf-8")
+                return
+            if not url.path.startswith("/api"):
+                self.reply(404, b"Not found.\n", "text/plain; charset=utf-8")
+                return
         if not self.allowed(changing=False, query=query, path=url.path):
             self.reply(403, b"Open Freehand with the address `freehand web` printed; this one carries no sign-in.\n",
                        "text/plain; charset=utf-8")
@@ -1121,6 +1175,10 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self.json({"error": "This request did not come from Freehand's own page.", "code": "forbidden"}, 403)
             return
+        url_path = urllib.parse.urlsplit(self.path).path
+        if url_path == "/ag-ui":
+            self.agui_run()
+            return
         try:
             self.json(self.post([p for p in urllib.parse.urlsplit(self.path).path.split("/") if p], self.body()))
         except ApiError as exc:
@@ -1288,6 +1346,38 @@ class Handler(BaseHTTPRequestHandler):
                 c.emit({"type": "title", "title": c.state().get("title") or ""})   # the other tabs
                 return {"state": c.state()}
         raise ApiError(404, "Not found.")
+
+
+    def agui_run(self) -> None:
+        """POST /ag-ui: AG-UI 1.0 RunAgentInput in, AG-UI SSE events out (see agui.py)."""
+        try:
+            payload = self.body()
+        except ApiError as exc:
+            self.json(exc.payload, exc.status)
+            return
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            for event in agui.stream_events(self.hub, payload):
+                if event is None:
+                    self.wfile.write(b": ping\n\n")
+                else:
+                    self.wfile.write(("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        except Exception as exc:  # noqa: BLE001
+            try:
+                err = {"type": "RUN_ERROR", "message": f"AG-UI stream failed: {exc.__class__.__name__}: {exc}",
+                       "code": "stream_error"}
+                self.wfile.write(("data: " + json.dumps(err, ensure_ascii=False) + "\n\n").encode("utf-8"))
+                self.wfile.flush()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def make_server(cwd: Path, port: int = 0) -> tuple[ThreadingHTTPServer, Hub]:
