@@ -89,6 +89,29 @@ def edit_event(data: dict[str, Any], you: bool) -> dict[str, Any]:
             "tokens_before": before, "tokens_after": after}
 
 
+def ratio(part: float, whole: float) -> float | None:
+    return part / whole if whole > 0 else None
+
+
+def usage_stats(m: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    """What an interface shows next to its input: the session's token totals, and the latest model call on its own
+    (meta["last_call"], absent in sessions that predate it). Rates and shares are None while there is nothing to
+    divide by."""
+    last = m.get("last_call") if isinstance(m.get("last_call"), dict) else {}
+    inp, cached = int(last.get("input_tokens") or 0), int(last.get("cached_tokens") or 0)
+    out, latency = int(last.get("output_tokens") or 0), float(last.get("latency_s") or 0)
+    window, used = cfg.get("context_window"), m.get("last_context_tokens") or 0
+    total_in, total_cached = int(m.get("input_tokens") or 0), int(m.get("cached_tokens") or 0)
+    return {"input_tokens": total_in, "cached_tokens": total_cached,
+            "output_tokens": int(m.get("output_tokens") or 0), "cache_write_tokens": int(m.get("cache_write_tokens") or 0),
+            "model_latency_s": m.get("model_latency_s", 0.0),
+            "last_call": {**last, "tokens_per_s": round(out / latency, 1) if latency > 0 else None,
+                          "cache_hit_ratio": ratio(cached, inp), "new_tokens": max(inp - cached, 0)},
+            "tokens_per_s": round(out / latency, 1) if latency > 0 else None,
+            "cache_hit_ratio": ratio(total_cached, total_in),
+            "context_remaining_tokens": int(window) - used if window else None}
+
+
 class TurnStart(NamedTuple):
     offset: int
     line: int
@@ -339,6 +362,7 @@ class Controller:
         self.buffer: deque[dict[str, Any]] = deque(maxlen=500)   # recent events for SSE Last-Event-ID replay
         self.titling = False
         self.asked_at = 0.0                               # when the person last sent a message that started a turn
+        self.last_turn: dict[str, Any] | None = None     # the last turn that ended here: its calls and how long it took
         self._said, self._said_at = "", -1                # the reply being streamed, and the items before it
         self._reply_start = 0                             # journal offset before the current call
         # Another Freehand process (the terminal, a second server) may run a turn of this session: it holds the
@@ -461,7 +485,8 @@ class Controller:
                 "account": self.account(), "service": ui.service_text(cfg, str(m.get("auth") or "")),
                 "context_tokens": m.get("last_context_tokens") or 0, "context_window": cfg.get("context_window"),
                 "context_share": ui.context_share(self.agent), "cost": ui.cost_text(self.agent, long=False),
-                "model_calls": m.get("model_calls", 0),
+                "model_calls": m.get("model_calls", 0), **usage_stats(m, cfg),
+                "last_turn": dict(self.last_turn) if self.last_turn else None,
                 "since": self.asked_at if self.busy else self.elsewhere_since if self.elsewhere else None,
                 "steer": bool(hasattr(self.agent.provider, "steerable") and self.agent.provider.steerable(self.agent)),
                 "commands": m.get("bash_calls", 0), "items": len(self.agent.items),
@@ -580,6 +605,8 @@ class Controller:
                 self._said, self._said_at = "", len(self.agent.items)
                 self._reply_start = start
             self.emit({"type": "model_call", "turn": data.get("turn")})
+        elif kind == "usage":                            # a call is accounted: the page's figures follow at once
+            self.emit({"type": "usage", "state": self.state()})
         elif kind == "stream":
             if self.retry:
                 self.emit({"type": "retry_end"})
@@ -870,6 +897,7 @@ class Controller:
             text = self.mcp_refresh + "\n\n" + text
         self.mcp_refresh = None
         t0 = time.time()
+        calls_before = self.agent.meta["model_calls"]
         kept: dict[str, Any] | None = None
 
         def stopped() -> None:
@@ -930,6 +958,8 @@ class Controller:
         else:
             finish_text()
         elapsed_s = round(time.time() - t0, 1)
+        self.last_turn = {"elapsed_s": elapsed_s, "model_calls": self.agent.meta["model_calls"] - calls_before,
+                          "status": status}
         self.emit({"type": "turn_end", "status": status, "summary": summary if status != "replied" else "",
                    "elapsed_s": elapsed_s})
         hooks.run_event("post_turn", {"session": self.dir.name, "cwd": str(self.cwd), "status": status,

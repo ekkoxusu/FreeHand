@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import subprocess
 import threading
 import time
+import urllib.request
 
 import pytest
 
@@ -39,6 +41,17 @@ def stop(httpd, *fakes):
     httpd.server_close()
     for f in fakes:
         f.close()
+
+
+def open_session(tmp_path, page):
+    """Serve *tmp_path* and open the page on a session just created in it."""
+    session.set_trust(tmp_path, True)
+    httpd, hub = server.make_server(tmp_path, 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    sid = hub.create(tmp_path).dir.name
+    page.navigate(server.address(httpd, hub) + f"#{sid}")
+    page.wait_for("Boolean(document.querySelector('#input'))")
+    return httpd, hub, sid
 
 
 def set_input(page, selector: str, value: str):
@@ -544,3 +557,242 @@ def test_assistant_local_image_is_served_with_ticket(tmp_path, isolated_home, pa
         assert not page.console_errors, page.console_errors
     finally:
         stop(httpd, srv)
+
+
+NO_SPEECH = """
+  delete window.SpeechRecognition;
+  delete window.webkitSpeechRecognition;
+"""
+
+FAKE_SPEECH = """
+  window.__recognizers = [];
+  window.webkitSpeechRecognition = class {
+    constructor() { this.onresult = null; this.onerror = null; this.onend = null; this.calls = [];
+                    window.__recognizers.push(this); }
+    start() { this.calls.push("start"); }
+    stop() { this.calls.push("stop"); }
+    abort() { this.calls.push("abort"); }
+  };
+"""
+
+
+def read_state(httpd, hub, sid):
+    """The session's state as the page's own request gets it."""
+    req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}/api/sessions/{sid}",
+                                 headers={"Authorization": f"Bearer {hub.token}"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.load(resp)["state"]
+
+
+def press(page, key, **modifiers):
+    page.eval("document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', "
+              + json.dumps({"key": key, "bubbles": True, "cancelable": True, **modifiers}) + "))")
+
+
+def test_composer_shows_the_latest_calls_figures_and_what_they_stand_for(tmp_path, isolated_home, page):
+    srv = FakeResponses([[call("bash", 1, command="echo ok > ran.txt")], [say("all done")]])
+    session.save_setting("api_base", srv.url)
+    session.save_setting("context_window", 20_000)
+    session.set_trust(tmp_path, True)
+    httpd, hub = server.make_server(tmp_path, 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        sid = hub.create(tmp_path).dir.name
+        page.navigate(server.address(httpd, hub) + f"#{sid}")
+        page.wait_for("document.querySelector('.model-pill-name')?.textContent === "
+                      + json.dumps(session.DEFAULT_MODEL))
+        # before any call nothing is invented; the model and the effort moved from the header into the input's pill
+        assert page.eval("document.querySelector('.metrics-text').textContent") == "No usage yet"
+        assert not page.eval("Boolean(document.querySelector('.model-btn, .effort-select'))")
+        assert page.eval("document.querySelector('.auto-badge-text').textContent") == "Full auto (Turbo)"
+        assert "no per-call approval" in page.eval("document.querySelector('.auto-badge').title")
+        # the shortcuts are said once, to assistive technology, in the words of the keys this machine has
+        hint = page.eval("(() => { const s = getComputedStyle(document.querySelector('.composer-hint'));"
+                         " return [s.position, s.clip,"
+                         " document.querySelector('#input').getAttribute('aria-describedby')]; })()")
+        assert hint == ["absolute", "rect(0px, 0px, 0px, 0px)", "composer-keys"]
+        assert page.eval("/Enter (sends|steers)/.test(document.querySelector('.composer-hint').textContent)")
+        assert page.eval("document.querySelector('#composer .primary').getAttribute('aria-label')") == "Send"
+        assert page.eval("document.querySelector('#composer .primary').disabled") is True     # nothing to send yet
+
+        send_message(page, "run it")
+        page.wait_for("document.body.innerText.includes('all done') && !document.querySelector('.working-line')",
+                      timeout=25)
+        state = read_state(httpd, hub, sid)
+        inp, cached = 1000 + 1, 900                       # the fake's second call, the latest one
+        shown = page.eval("document.querySelector('.metrics-text').textContent")
+        found = re.match(r"(\d+) tok/s · Ctx (\d+)% · Cache ([\d.]+)%$", shown)
+        assert found, shown
+        # rate, the window it filled, and this call's cache hit, as the server derived them from the call
+        assert float(found.group(1)) == pytest.approx(state["tokens_per_s"], abs=0.5)
+        assert float(found.group(2)) == pytest.approx(100 * state["context_share"], abs=0.5)
+        assert float(found.group(3)) == pytest.approx(100 * cached / inp, abs=0.05)
+        assert state["last_call"]["input_tokens"] == inp and state["last_call"]["cached_tokens"] == cached
+
+        # the figures open a card with what each stands for
+        page.eval("document.querySelector('.metrics').click()")
+        page.wait_for("Boolean(document.querySelector('.usage-popover[role=dialog]'))")
+        assert page.eval("document.querySelector('.metrics').getAttribute('aria-expanded')") == "true"
+        text = page.eval("document.querySelector('.usage-popover').innerText")
+        assert f"{inp:,} (New {inp - cached:,})" in text and f"{100 * cached / inp:.1f}% ({cached:,})" in text
+        total_in = 1000 + 1001
+        total_cached = cached + 900
+        assert f"{100 * total_cached / total_in:.1f}% ({total_cached:,} / {total_in:,})" in text    # the session so far
+        assert f"{100 * state['context_share']:.0f}% used · {inp:,} / 20,000 tokens · {20_000 - inp:,} left" in text
+        assert re.search(r"Model calls\n2", text) and re.search(r"Last turn\n2 calls · [\d.]+ s", text)
+        window = state["context_window"]
+        assert page.eval("document.querySelector('.ctx-cached').style.width") == f"{100 * cached / window}%"
+        assert page.eval("document.querySelector('.ctx-new').style.width") == f"{100 * (inp - cached) / window}%"
+        # Escape closes the card and nothing else: the input's own Escape would have cleared the draft
+        set_input(page, "#input", "keep this")
+        page.eval("document.querySelector('#input').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}))")
+        page.wait_for("!document.querySelector('.usage-popover')")                  # a press on the input closed it
+        page.eval("document.querySelector('.metrics').click()")
+        page.wait_for("Boolean(document.querySelector('.usage-popover'))")
+        press(page, "Escape")
+        page.wait_for("!document.querySelector('.usage-popover')")
+        assert page.eval("document.querySelector('#input').value") == "keep this"
+        assert page.eval("document.querySelector('.metrics').getAttribute('aria-expanded')") == "false"
+        # a click anywhere else closes it; a click on the figures themselves closes it rather than reopening it
+        page.eval("document.querySelector('.metrics').click()")
+        page.wait_for("Boolean(document.querySelector('.usage-popover'))")
+        page.eval("document.body.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}))")
+        page.wait_for("!document.querySelector('.usage-popover')")
+        page.eval("document.querySelector('.metrics').click()")
+        page.wait_for("Boolean(document.querySelector('.usage-popover'))")
+        page.eval("(() => { const b = document.querySelector('.metrics');"
+                  " b.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); b.click(); })()")
+        page.wait_for("!document.querySelector('.usage-popover')")
+        # the slash menu still opens from the input
+        set_input(page, "#input", "/mo")
+        page.wait_for("[...document.querySelectorAll('.slash-menu button')].some((b) => "
+                      "b.textContent.startsWith('/model'))")
+        press(page, "Escape")
+        page.wait_for("!document.querySelector('.slash-menu')")
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd, srv)
+
+
+def test_model_pill_opens_the_picker_and_sets_the_effort(tmp_path, isolated_home, page):
+    srv = FakeResponses([])
+    session.set_trust(tmp_path, True)
+    httpd, hub = server.make_server(tmp_path, 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        sid = hub.create(tmp_path).dir.name
+        page.navigate(server.address(httpd, hub) + f"#{sid}")
+        page.wait_for("Boolean(document.querySelector('.model-pill'))")
+        assert not page.eval("Boolean(document.querySelector('.model-btn, .effort-select'))")
+        page.eval("document.querySelector('.model-pill').click()")
+        page.wait_for("Boolean(document.querySelector('.effort-row'))")
+        efforts = page.eval("[...document.querySelectorAll('.effort-row button')].map(b => b.textContent)")
+        wanted = next(e for e in efforts if e != "Default")
+        page.eval(f"[...document.querySelectorAll('.effort-row button')].find(b => b.textContent === "
+                  f"{json.dumps(wanted)}).click()")
+        page.wait_for(f"document.querySelector('.model-pill-effort')?.textContent === {json.dumps(wanted)}")
+        assert read_state(httpd, hub, sid)["reasoning_effort"] == wanted
+        # the needle follows the effort, and /effort still steps to the next one from the input
+        before = page.eval("document.querySelector('.effort-gauge line').getAttribute('transform')")
+        page.eval("document.querySelector('.modal-head .icon-btn').click()")
+        page.wait_for("!document.querySelector('.modal-backdrop')")
+        offered = read_state(httpd, hub, sid)["efforts"]
+        set_input(page, "#input", "/effort")
+        press(page, "Enter")
+        nxt = offered[(offered.index(wanted) + 1) % len(offered)]
+        page.wait_for(f"document.querySelector('.model-pill-effort')?.textContent === {json.dumps(nxt)}")
+        assert page.eval("document.querySelector('.effort-gauge line').getAttribute('transform')") != before
+        assert read_state(httpd, hub, sid)["reasoning_effort"] == nxt
+        # /model opens the same picker
+        set_input(page, "#input", "/model")
+        press(page, "Enter")
+        page.wait_for("Boolean(document.querySelector('.effort-row'))")
+        assert page.eval("document.querySelector('.model-pill').getAttribute('aria-expanded')") == "true"
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd, srv)
+
+
+def test_microphone_dictates_into_the_input_only_where_the_browser_can_hear(tmp_path, isolated_home, page):
+    session.set_trust(tmp_path, True)
+    httpd, hub = server.make_server(tmp_path, 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        sid = hub.create(tmp_path).dir.name
+        # where the browser has no speech recognizer the button says so, rather than failing silently
+        page.call("Page.addScriptToEvaluateOnNewDocument", {"source": NO_SPEECH})
+        page.navigate(server.address(httpd, hub) + f"#{sid}")
+        page.wait_for("Boolean(document.querySelector('.mic-btn'))")
+        assert page.eval("document.querySelector('.mic-btn').disabled") is True
+        assert page.eval("document.querySelector('.mic-btn').title") == "Voice input is not supported in this browser"
+
+        page.call("Page.addScriptToEvaluateOnNewDocument", {"source": FAKE_SPEECH})
+        page.navigate(server.address(httpd, hub) + f"#{sid}")
+        page.wait_for("!document.querySelector('.mic-btn')?.disabled")
+        set_input(page, "#input", "Fix ")
+        page.eval("document.querySelector('.mic-btn').click()")
+        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'true'")
+        assert page.eval("document.querySelector('.mic-btn').title") == "Stop dictation"
+        assert page.eval("window.__recognizers.at(-1).lang") == "en-US"
+        heard = """((text) => { const r = window.__recognizers.at(-1);
+            const parts = text.split(' ');
+            r.onresult({results: parts.map((word, i) => ({0: {transcript: word + (i < parts.length - 1 ? ' ' : '')},
+                                                         isFinal: i < parts.length - 1, length: 1}))}); })"""
+        page.eval(f"({heard})('the login')")
+        page.wait_for("document.querySelector('#input').value === 'Fix the login'")
+        page.eval(f"({heard})('the login form')")
+        page.wait_for("document.querySelector('#input').value === 'Fix the login form'")
+        # a second click asks the recognizer to stop; its ending clears the button and keeps the words
+        page.eval("document.querySelector('.mic-btn').click()")
+        assert "stop" in page.eval("window.__recognizers.at(-1).calls")
+        page.eval("window.__recognizers.at(-1).onend()")
+        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'false'")
+        assert page.eval("document.querySelector('#input').value") == "Fix the login form"
+        # a refused microphone is said in the page's words; nothing said is not worth a message
+        page.eval("document.querySelector('.mic-btn').click()")
+        page.eval("window.__recognizers.at(-1).onerror({error: 'no-speech'})")
+        page.eval("window.__recognizers.at(-1).onend()")
+        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'false'")
+        assert "speech" not in page.eval("document.querySelector('.error-banner')?.textContent || ''").lower()
+        page.eval("document.querySelector('.mic-btn').click()")
+        page.eval("window.__recognizers.at(-1).onerror({error: 'not-allowed'})")
+        page.wait_for("document.body.innerText.includes('Microphone access was denied')")
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd)
+
+
+def test_composer_folds_on_a_phone_and_speaks_the_page_language(tmp_path, isolated_home, page):
+    httpd, hub, _ = open_session(tmp_path, page)
+    try:
+        page.wait_for("Boolean(document.querySelector('.model-pill'))")
+        page.eval("document.querySelector('.sidebar button[title=\"Language\"]').click()")
+        page.wait_for("document.documentElement.lang === 'zh-CN'")
+        assert page.eval("document.querySelector('#input').placeholder") == \
+            "向智能体提问 · 键入 @ 引用上下文 · 键入 / 调出快捷操作"
+        assert page.eval("document.querySelector('.auto-badge-text').textContent") == "全自动放行 (Turbo)"
+        assert "没有逐条审批" in page.eval("document.querySelector('.auto-badge').title")
+        assert page.eval("document.querySelector('.metrics-text').textContent") == "暂无用量"
+        assert page.eval("document.querySelector('.metrics').title") == "用量详情"
+        assert page.eval("document.querySelector('#composer .primary').getAttribute('aria-label')") == "发送"
+
+        page.call("Emulation.setDeviceMetricsOverride",
+                  {"width": 390, "height": 760, "deviceScaleFactor": 1, "mobile": True})
+        page.wait_for("matchMedia('(max-width: 600px)').matches")
+        # every control stays in the box; the badge keeps its shield and drops its words; the figures get their own line
+        assert page.eval("""(() => { const bar = document.querySelector('.composer-bar').getBoundingClientRect();
+            return [...document.querySelectorAll('.composer-bar > *')].filter((el) => {
+              const r = el.getBoundingClientRect();
+              return r.right > bar.right + 0.5 || r.left < bar.left - 0.5; }).map((el) => el.className); })()""") == []
+        assert page.eval("getComputedStyle(document.querySelector('.auto-badge-text')).display") == "none"
+        assert page.eval("document.querySelector('.auto-badge').title.includes('没有逐条审批')")
+        assert page.eval("document.querySelector('.metrics').getBoundingClientRect().top >= "
+                         "document.querySelector('#composer .primary').getBoundingClientRect().bottom")
+        assert page.eval("document.querySelector('.model-pill-name').getBoundingClientRect().width") > 60
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd)

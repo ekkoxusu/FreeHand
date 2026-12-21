@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { apiBlob, apiGet, apiPost, assetUrl, authHeaders, errorText, ApiClientError, saveBlob } from "../api";
 import { Markdown } from "./Markdown";
 import { OpenUICard, normalizeOpenUIAction, type OpenUIActionEvent } from "../openui/OpenUICard";
 import { Modal } from "./Modal";
 import { useI18n } from "../i18n";
+import { UsagePopover, liveParts } from "./usage";
+import { useDictation } from "./dictation";
 
 type Item =
   | {
@@ -52,6 +54,86 @@ interface FileRef {
 
 const IMAGE_ONLY_TEXT = "(see the image)";
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+
+/** A four-point sparkle in a gradient, the mark of the model picker; the gradient id must be unique in the page. */
+function ModelSpark() {
+  return (
+    <svg className="model-spark" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+      <defs>
+        <linearGradient id="model-spark-gradient" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#8b9cff" />
+          <stop offset="0.55" stopColor="#5ad1c4" />
+          <stop offset="1" stopColor="#f2a65a" />
+        </linearGradient>
+      </defs>
+      <path
+        fill="url(#model-spark-gradient)"
+        d="M8 1.2c.5 3.6 3.2 6.3 6.8 6.8-3.6.5-6.3 3.2-6.8 6.8C7.5 11.2 4.8 8.5 1.2 8 4.8 7.5 7.5 4.8 8 1.2Z"
+      />
+    </svg>
+  );
+}
+
+/** A gauge whose needle shows where the reasoning effort sits among the model's options (none set: it rests). */
+function EffortGauge({ frac }: { frac: number | null }) {
+  const angle = frac === null ? -60 : -60 + 120 * Math.min(Math.max(frac, 0), 1);
+  return (
+    <svg className="effort-gauge" viewBox="0 0 14 14" width="13" height="13" aria-hidden="true">
+      <path d="M2.6 10.2a5 5 0 0 1 8.8 0" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <line x1="7" y1="9.6" x2="7" y2="5.4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"
+        transform={`rotate(${angle} 7 9.6)`} />
+    </svg>
+  );
+}
+
+function ShieldIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+      <path
+        d="M8 1.6 13 3.5v4.1c0 3.3-2.1 5.8-5 6.9-2.9-1.1-5-3.6-5-6.9V3.5Z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+      />
+      <path d="m5.7 8 1.6 1.6 3-3.1" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"
+        strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function MicIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+      <rect x="5.6" y="1.8" width="4.8" height="7.4" rx="2.4" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M3.4 7.6a4.6 4.6 0 0 0 9.2 0M8 12.2v2.3" fill="none" stroke="currentColor" strokeWidth="1.4"
+        strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** The send mark: a sound-wave pulse, as the reference input shows it. */
+function WaveIcon() {
+  return (
+    <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+      <path
+        d="M3.2 8.2v3.6M6.6 5.6v8.8M10 3.2v13.6M13.4 5.6v8.8M16.8 8.2v3.6"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function StopIcon() {
+  return (
+    <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+      <rect x="5" y="5" width="10" height="10" rx="1.8" fill="currentColor" />
+    </svg>
+  );
+}
 
 function parseArgs(text: string): any {
   try {
@@ -279,6 +361,8 @@ export function Chat({
   const [changesOpen, setChangesOpen] = useState(false);
   const [rewindOpen, setRewindOpen] = useState(false);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [statsOpen, setStatsOpen] = useState(false);
+  const closeStats = useCallback(() => setStatsOpen(false), []);
   const [suggestion, setSuggestion] = useState("");
   const [popup, setPopup] = useState<
     { key: string; detail?: string; message?: boolean; run?: () => void }[]
@@ -328,6 +412,32 @@ export function Chat({
     runningRef.current = running;
     onBusyChange?.(running);
   }, [running, onBusyChange]);
+
+  // The box is as tall as its text, whoever set it: typing, the history keys, a rewind, a message sent.
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+  }, [draft]);
+
+  // Dictation rebuilds the tail of the draft as the recognizer hears more, on top of the text it began with.
+  const heardBaseRef = useRef("");
+  const cancelDictationRef = useRef<() => void>(() => {});
+  const dictation = useDictation(
+    lang,
+    t,
+    (heard) => {
+      const base = heardBaseRef.current;
+      setDraft(base + (base && heard && !/\s$/.test(base) ? " " : "") + heard);
+      setHistoryNav((prev) => ({ ...prev, at: -1 }));
+      cancelSuggestion();
+    },
+    (message) => setError(message),
+  );
+  useEffect(() => {
+    cancelDictationRef.current = dictation.cancel;
+  }, [dictation.cancel]);
 
   useEffect(() => {
     if (settingsValues?.show_thinking) setShowThinking(settingsValues.show_thinking);
@@ -919,6 +1029,7 @@ export function Chat({
           imageCount: localImgs.length,
         },
       ]);
+      cancelDictationRef.current();           // what was dictated goes with the message, not back into the input
       setDraft("");
       setImages([]);
       setFiles([]);
@@ -1588,11 +1699,24 @@ export function Chat({
   const efforts: string[] = Array.isArray(state?.efforts) && state.efforts.length ? state.efforts : ["low", "medium", "high"];
   const queue: any[] = Array.isArray(state?.queued_messages) ? state.queued_messages : [];
   const serviceLabel = state?.service || state?.account || "";
-  const placeholder = popup.length
-    ? t("/ commands · @ files · ! your own shell")
-    : lang === "zh"
-      ? "/ 命令 · @ 文件 · ! 你自己的 shell"
-      : "/ commands · @ files · ! your own shell";
+  const live = liveParts(state);
+  // Where the effort sits among the model's options, for the pill's gauge; nothing to point at when none is set.
+  const effortAt = state?.reasoning_effort ? efforts.indexOf(state.reasoning_effort) : -1;
+  const effortFrac = effortAt < 0 ? null : efforts.length > 1 ? effortAt / (efforts.length - 1) : 1;
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  const keysHint = busy
+    ? mac
+      ? t("Enter steers · ⌘Enter queues · Esc stops")
+      : t("Enter steers · Ctrl+Enter queues · Esc stops")
+    : mac
+      ? t("Enter sends · ⌘Enter queues · Shift+Enter new line")
+      : t("Enter sends · Ctrl+Enter queues · Shift+Enter new line");
+  const autoNote = t("FreeHand runs every tool automatically; there is no per-call approval.");
+  const micLabel = !dictation.supported
+    ? t("Voice input is not supported in this browser")
+    : dictation.listening
+      ? t("Stop dictation")
+      : t("Dictate");
 
   return (
     <div className="chat-panel">
@@ -1640,24 +1764,6 @@ export function Chat({
           {state?.archived ? <span className="mini-tag">{t("Archived")}</span> : null}
         </div>
         <div className="toolbar-actions">
-          <button className="ghost model-btn" onClick={() => setModelPickerOpen(true)} title={t("Model and reasoning effort")}>
-            {t("Model")}: <b>{state?.model || "—"}</b>
-          </button>
-          <label className="effort-select">
-            <span className="sr-only">{t("Reasoning effort")}</span>
-            <select
-              aria-label={t("Reasoning effort")}
-              value={state?.reasoning_effort || ""}
-              onChange={(e) => void setEffort(e.target.value)}
-            >
-              {!state?.reasoning_effort ? <option value="">{t("Default")}</option> : null}
-              {efforts.map((eff: string) => (
-                <option key={eff} value={eff}>
-                  {eff}
-                </option>
-              ))}
-            </select>
-          </label>
           <div className="row-menu-wrap">
             <button
               className="ghost"
@@ -1934,18 +2040,6 @@ export function Chat({
             if (e.dataTransfer?.files?.length) void readFiles(e.dataTransfer.files);
           }}
         >
-          <label className="attach-btn" title={t("Attach images or files")}>
-            ＋
-            <input
-              type="file"
-              multiple
-              hidden
-              onChange={(e) => {
-                void readFiles(e.target.files);
-                e.currentTarget.value = "";
-              }}
-            />
-          </label>
           <textarea
             ref={textareaRef}
             value={draft}
@@ -1955,9 +2049,6 @@ export function Chat({
               setHistoryNav((prev) => ({ ...prev, at: -1 }));
               cancelSuggestion();
               updatePopup(value, e.currentTarget.selectionStart ?? value.length);
-              const el = e.currentTarget;
-              el.style.height = "auto";
-              el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
             }}
             onKeyDown={onTextareaKeyDown}
             onPaste={(e) => {
@@ -1967,9 +2058,10 @@ export function Chat({
               }
             }}
             id="input"
-            placeholder={placeholder}
+            placeholder={t("Ask the agent anything · @ to reference context · / for quick actions")}
             aria-label={t("Message to the model")}
-            rows={1}
+            aria-describedby="composer-keys"
+            rows={2}
             disabled={false}
           />
           {suggestion ? (
@@ -1978,43 +2070,105 @@ export function Chat({
               <kbd>Tab</kbd>
             </div>
           ) : null}
-          {busy ? (
-            <button className="primary stop" onClick={() => void stop()} title={t("Stop")}>
-              {state?.stopping ? t("Stopping…") : t("Stop")}
-            </button>
-          ) : (
+          <div className="composer-bar">
+            <label className="attach-btn" title={t("Attach images or files")}>
+              <span aria-hidden="true">＋</span>
+              <input
+                type="file"
+                multiple
+                hidden
+                aria-label={t("Attach images or files")}
+                onChange={(e) => {
+                  void readFiles(e.target.files);
+                  e.currentTarget.value = "";
+                }}
+              />
+            </label>
             <button
-              className="primary"
-              disabled={!draft.trim() && !images.length && !files.length}
-              onClick={() => void send("steer")}
+              type="button"
+              className="model-pill"
+              onClick={() => setModelPickerOpen(true)}
+              title={`${t("Change model and reasoning effort")}${serviceLabel ? ` · ${serviceLabel}` : ""}`}
+              aria-haspopup="dialog"
+              aria-expanded={modelPickerOpen}
             >
-              {t("Send")}
+              <ModelSpark />
+              <span className="model-pill-name">{state?.model || "—"}</span>
+              {state?.reasoning_effort ? <span className="model-pill-effort">{state.reasoning_effort}</span> : null}
+              <span className="model-pill-gauge">
+                <EffortGauge frac={effortFrac} />
+              </span>
+              <span className="pill-chevron" aria-hidden="true" />
             </button>
-          )}
+            <button
+              type="button"
+              className={`metrics${live.length ? "" : " empty"}${statsOpen ? " open" : ""}`}
+              onClick={() => setStatsOpen((v) => !v)}
+              title={t("Usage details")}
+              aria-haspopup="dialog"
+              aria-expanded={statsOpen}
+            >
+              <span className="metrics-dot" aria-hidden="true" />
+              <span className="metrics-text">{live.length ? live.join(" · ") : t("No usage yet")}</span>
+            </button>
+            <span className="auto-badge" tabIndex={0} title={autoNote}>
+              <ShieldIcon />
+              <span className="auto-badge-text">{t("Full auto (Turbo)")}</span>
+            </span>
+            <button
+              type="button"
+              className={`tool-btn mic-btn${dictation.listening ? " listening" : ""}`}
+              disabled={!dictation.supported}
+              onClick={() => {
+                heardBaseRef.current = draft;
+                dictation.toggle();
+              }}
+              aria-pressed={dictation.listening}
+              aria-label={micLabel}
+              title={micLabel}
+            >
+              <MicIcon />
+            </button>
+            {busy ? (
+              <button
+                type="button"
+                className="primary stop"
+                onClick={() => void stop()}
+                aria-label={state?.stopping ? t("Stopping…") : t("Stop")}
+                title={state?.stopping ? t("Stopping…") : t("Stop")}
+              >
+                <StopIcon />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="primary"
+                disabled={!draft.trim() && !images.length && !files.length}
+                onClick={() => void send("steer")}
+                aria-label={t("Send")}
+                title={`${t("Send")} · ${t("Enter sends · Shift+Enter new line")}`}
+              >
+                <WaveIcon />
+              </button>
+            )}
+          </div>
         </div>
-        <div className="composer-hint">
-          {busy
-            ? /Mac|iPhone|iPad/.test(navigator.platform)
-              ? t("Enter steers · ⌘Enter queues · Esc stops")
-              : t("Enter steers · Ctrl+Enter queues · Esc stops")
-            : /Mac|iPhone|iPad/.test(navigator.platform)
-              ? t("Enter sends · ⌘Enter queues · Shift+Enter new line")
-              : t("Enter sends · Ctrl+Enter queues · Shift+Enter new line")}
-          {" · "}
-          {t("Model")}: {state?.model || "—"}
-          {state?.context_tokens
-            ? ` · ${t("Context")}: ${state.context_tokens}${state.context_window ? ` / ${state.context_window}` : ""}`
-            : ""}
+        <div className="composer-hint sr-only" id="composer-keys">
+          {keysHint} · {t("@ mentions a file, / lists commands, ! runs a command in your own shell")}
           {serviceLabel ? ` · ${serviceLabel}` : ""}
         </div>
+        {statsOpen ? <UsagePopover state={state} onClose={closeStats} /> : null}
       </div>
 
       {modelPickerOpen ? (
         <ModelPicker
           sessionId={sessionId}
           current={state?.model || ""}
+          effort={state?.reasoning_effort || ""}
+          efforts={efforts}
           onClose={() => setModelPickerOpen(false)}
           onPick={(model) => void switchModel(model)}
+          onEffort={(value) => void setEffort(value)}
         />
       ) : null}
       {contextOpen ? <ContextModal sessionId={sessionId} onClose={() => setContextOpen(false)} /> : null}
@@ -2070,13 +2224,19 @@ export function Chat({
 function ModelPicker({
   sessionId,
   current,
+  effort,
+  efforts,
   onClose,
   onPick,
+  onEffort,
 }: {
   sessionId: string;
   current: string;
+  effort: string;
+  efforts: string[];
   onClose: () => void;
   onPick: (model: string) => void;
+  onEffort: (value: string) => void;
 }) {
   const { t } = useI18n();
   const [models, setModels] = useState<string[]>([]);
@@ -2102,6 +2262,27 @@ function ModelPicker({
   return (
     <Modal title={t("Model and reasoning effort")} onClose={onClose}>
       <div className="model-picker">
+        {efforts.length ? (
+          <div className="effort-row" role="group" aria-label={t("Reasoning effort")}>
+            <span className="effort-row-label">{t("Reasoning effort")}</span>
+            {!effort ? (
+              <button type="button" className="chip active" aria-pressed="true">
+                {t("Default")}
+              </button>
+            ) : null}
+            {efforts.map((eff: string) => (
+              <button
+                key={eff}
+                type="button"
+                className={eff === effort ? "chip active" : "chip"}
+                aria-pressed={eff === effort}
+                onClick={() => onEffort(eff)}
+              >
+                {eff}
+              </button>
+            ))}
+          </div>
+        ) : null}
         <input
           autoFocus
           value={filter}

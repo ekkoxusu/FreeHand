@@ -1495,7 +1495,14 @@ class Agent:
         context = resp.get("_provider_context_tokens") if self.cfg.get("provider") == _providers.COPILOT else None
         m["last_context_tokens"] = context if type(context) is int and context > 0 else inp
         self.context_est = None
-        m["model_latency_s"] = round(m["model_latency_s"] + float(resp.get("_latency_s") or 0), 1)
+        latency = float(resp.get("_latency_s") or 0)
+        m["model_latency_s"] = round(m["model_latency_s"] + latency, 1)
+        # An interface's live figures (speed, this call's cache hit) are about the latest call alone, not the totals.
+        m["last_call"] = {"input_tokens": inp, "cached_tokens": cached, "cache_write_tokens": written,
+                          "output_tokens": out, "reasoning_tokens": reasoning, "latency_s": round(latency, 3),
+                          "context_tokens": m["last_context_tokens"], "cost_usd": round(cost, 6) if has_cost else None,
+                          "model": resp.get("model")}
+        self.observe("usage")
         self.journal("model_call", request=self._req, model=resp.get("model"), request_model=priced,
                      **({"purpose": "compaction"} if self._compacting else {}),
                      status=resp.get("status"), input_tokens=inp, cached_tokens=cached,
