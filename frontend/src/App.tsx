@@ -18,6 +18,7 @@ function applyTheme(theme: string) {
   const resolved = resolveTheme(theme);
   document.documentElement.setAttribute("data-theme", resolved);
   document.documentElement.setAttribute("data-openui-theme", resolved);
+  document.documentElement.classList.toggle("dark", resolved === "dark");
 }
 
 function TokenGate() {

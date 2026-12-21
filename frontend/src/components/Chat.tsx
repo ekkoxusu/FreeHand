@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { apiBlob, apiGet, apiPost, assetUrl, authHeaders, errorText, ApiClientError, saveBlob } from "../api";
 import { Markdown } from "./Markdown";
-import { OpenUICard, normalizeOpenUIAction, type OpenUIActionEvent } from "../openui/OpenUICard";
+import { JsonRenderCard, LegacyOpenUICard, normalizeCardAction, type CardActionEvent } from "../jsonrender/JsonRenderCard";
 import { Modal } from "./Modal";
 import { useI18n } from "../i18n";
 import { UsagePopover, liveParts } from "./usage";
@@ -1130,13 +1130,10 @@ export function Chat({
     }
   };
 
-  const onOpenUIAction = (event: OpenUIActionEvent) => {
-    const action = normalizeOpenUIAction(event);
+  const onCardAction = (event: CardActionEvent) => {
+    const action = normalizeCardAction(event);
     if (action.openUrl) window.open(action.openUrl, "_blank", "noopener,noreferrer");
-    if (action.send) {
-      if (runningRef.current) void submitMessage(action.send, "steer", [], []);
-      else void submitMessage(action.send, "steer", [], []);
-    }
+    if (action.send) void submitMessage(action.send, "steer", [], []);
   };
 
   const readFiles = async (list: FileList | File[] | null, asPath = false) => {
@@ -1579,16 +1576,24 @@ export function Chat({
   const renderTool = (it: Extract<Item, { kind: "tool" }>) => {
     const args = it.args ?? parseArgs(it.argsText);
     if (it.name === "render_ui") {
-      const cardLang = typeof args?.openui === "string" ? args.openui : "";
+      const spec = args && typeof args === "object" ? args.spec : undefined;
+      const legacy = typeof args?.openui === "string" ? args.openui : "";
       const title = typeof args?.title === "string" ? args.title : undefined;
-      if (cardLang) {
+      if (spec !== undefined) {
         return (
           <div className="msg ui-msg" key={it.id} data-tool-call-id={it.callId}>
-            <OpenUICard lang={cardLang} title={title} onAction={onOpenUIAction} />
+            <JsonRenderCard spec={spec} title={title} onAction={onCardAction} />
           </div>
         );
       }
-      if (!it.done) {
+      if (legacy.trim()) {
+        return (
+          <div className="msg ui-msg" key={it.id} data-tool-call-id={it.callId}>
+            <LegacyOpenUICard source={legacy} title={title} />
+          </div>
+        );
+      }
+      if (!args && !it.done) {
         return (
           <div className="tool-pending" key={it.id}>
             {t("Rendering UI card…")}

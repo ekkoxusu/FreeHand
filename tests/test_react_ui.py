@@ -16,7 +16,118 @@ from fake_providers import FakeChat
 from fakes import FakeResponses, call, say
 from freehand import server, session
 
-OPENUI = 'root = Card([header, txt])\nheader = CardHeader("Hello", "World")\ntxt = TextContent("Body")'
+CARD_SPEC = {
+    "root": "card",
+    "state": {"followup": "Follow up from state"},
+    "elements": {
+        "card": {
+            "type": "Card",
+            "props": {"title": "Project overview", "description": "Weekly delivery snapshot", "maxWidth": "lg"},
+            "children": ["body"],
+        },
+        "body": {
+            "type": "Stack",
+            "props": {"direction": "vertical", "gap": "md"},
+            "children": ["heading", "top", "metrics", "progress", "tasks", "table", "alert", "actions", "link"],
+        },
+        "heading": {"type": "Heading", "props": {"text": "Release readiness", "level": "h2"}, "children": []},
+        "top": {
+            "type": "Stack",
+            "props": {"direction": "horizontal", "gap": "sm", "align": "center"},
+            "children": ["badge", "topText"],
+        },
+        "badge": {"type": "Badge", "props": {"text": "On track", "variant": "default"}, "children": []},
+        "topText": {"type": "Text", "props": {"text": "18 of 20 tasks complete", "variant": "muted"}, "children": []},
+        "metrics": {"type": "Grid", "props": {"columns": 3, "gap": "md"}, "children": ["m1", "m2", "m3"]},
+        "m1": {
+            "type": "Metric",
+            "props": {"label": "Revenue", "value": "$48.2k", "hint": "+12% vs last week", "trend": "up"},
+            "children": [],
+        },
+        "m2": {
+            "type": "Metric",
+            "props": {"label": "Active users", "value": "1,284", "hint": "+3.1%", "trend": "up"},
+            "children": [],
+        },
+        "m3": {
+            "type": "Metric",
+            "props": {"label": "Churn", "value": "1.8%", "hint": "-0.4%", "trend": "down"},
+            "children": [],
+        },
+        "progress": {"type": "Progress", "props": {"value": 82, "label": "Sprint progress"}, "children": []},
+        "tasks": {"type": "Stack", "props": {"direction": "vertical", "gap": "sm"}, "children": ["task1", "task2"]},
+        "task1": {"type": "Checkbox", "props": {"label": "Ship renderer", "name": "ship", "checked": True}, "children": []},
+        "task2": {"type": "Checkbox", "props": {"label": "Write docs", "name": "docs", "checked": False}, "children": []},
+        "table": {
+            "type": "Table",
+            "props": {"columns": ["Member", "Role"], "rows": [["Alice", "Admin"], ["Bob", "Editor"]], "caption": "Team"},
+            "children": [],
+        },
+        "alert": {
+            "type": "Alert",
+            "props": {"title": "Deployment", "message": "All checks passed", "type": "success"},
+            "children": [],
+        },
+        "actions": {
+            "type": "Stack",
+            "props": {"direction": "horizontal", "gap": "sm"},
+            "children": ["ask", "followup", "openDocs"],
+        },
+        "ask": {
+            "type": "Button",
+            "props": {"label": "Tell me more", "variant": "primary"},
+            "on": {"press": {"action": "continueConversation", "params": {"message": "Tell me more about this week"}}},
+            "children": [],
+        },
+        "followup": {
+            "type": "Button",
+            "props": {"label": "Follow up", "variant": "secondary"},
+            "on": {"press": {"action": "continueConversation", "params": {"message": {"$state": "/followup"}}}},
+            "children": [],
+        },
+        "openDocs": {
+            "type": "Button",
+            "props": {"label": "Open docs", "variant": "secondary"},
+            "on": {"press": {"action": "openUrl", "params": {"url": "https://example.com/docs"}}},
+            "children": [],
+        },
+        "link": {
+            "type": "Link",
+            "props": {"label": "Docs link", "href": "https://example.com/docs"},
+            "on": {"press": {"action": "openUrl", "params": {"url": "https://example.com/docs"}}},
+            "children": [],
+        },
+    },
+}
+
+OPENURL_SPEC = {
+    "root": "card",
+    "elements": {
+        "card": {"type": "Card", "props": {"title": "Links"}, "children": ["actions"]},
+        "actions": {"type": "Stack", "props": {"direction": "horizontal", "gap": "sm"}, "children": ["safe", "js", "data"]},
+        "safe": {
+            "type": "Button",
+            "props": {"label": "Safe docs", "variant": "primary"},
+            "on": {"press": {"action": "openUrl", "params": {"url": "https://example.com/docs"}}},
+            "children": [],
+        },
+        "js": {
+            "type": "Button",
+            "props": {"label": "Js link", "variant": "secondary"},
+            "on": {"press": {"action": "openUrl", "params": {"url": "javascript:alert(1)"}}},
+            "children": [],
+        },
+        "data": {
+            "type": "Button",
+            "props": {"label": "Data link", "variant": "secondary"},
+            "on": {"press": {"action": "openUrl", "params": {"url": "data:text/html,<script>alert(1)</script>"}}},
+            "children": [],
+        },
+    },
+}
+
+INVALID_SPEC = {"root": "missing", "elements": {}}
+LEGACY_OPENUI = 'root = Card([header])\nheader = CardHeader("Legacy", "Old")'
 
 
 @pytest.fixture()
@@ -143,11 +254,8 @@ def test_chat_streams_tool_reply_and_renders_markdown(tmp_path, isolated_home, p
         stop(httpd, srv)
 
 
-def test_agui_render_ui_card_is_rendered_and_action_continues_backend_flow(tmp_path, isolated_home, page):
-    srv = FakeChat([
-        {"content": "先看卡片", "tool_calls": [("render_ui", {"openui": OPENUI, "title": "Demo"})]},
-        {"content": "卡片已展示。"},
-    ])
+def _tool_session(tmp_path, isolated_home, page, responses):
+    srv = FakeChat(responses)
     isolated_home.mkdir(parents=True, exist_ok=True)
     (isolated_home / "config.json").write_text(json.dumps({
         "provider": "openai-chat", "model": "fake", "api_base": srv.url + "/v1",
@@ -156,21 +264,156 @@ def test_agui_render_ui_card_is_rendered_and_action_continues_backend_flow(tmp_p
     session.set_trust(tmp_path, True)
     httpd, hub = server.make_server(tmp_path, 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    sid = hub.create(tmp_path).dir.name
+    page.navigate(server.address(httpd, hub) + f"#{sid}")
+    page.wait_for("Boolean(document.querySelector('#input'))")
+    return httpd, srv
+
+
+def test_agui_render_ui_card_is_rendered_and_action_continues_backend_flow(tmp_path, isolated_home, page):
+    httpd, srv = _tool_session(tmp_path, isolated_home, page, [
+        {"content": "先看卡片", "tool_calls": [("render_ui", {"spec": CARD_SPEC, "title": "Demo"})]},
+        {"content": "卡片已展示。"},
+        {"content": "继续回复已收到。"},
+    ])
     try:
-        sid = hub.create(tmp_path).dir.name
-        page.navigate(server.address(httpd, hub) + f"#{sid}")
-        page.wait_for("Boolean(document.querySelector('#input'))")
         send_message(page, "给我一张卡片")
-        page.wait_for("Boolean(document.querySelector('.openui-card'))", timeout=25)
-        text = page.eval("document.querySelector('.openui-card').textContent")
-        assert "Hello" in text and "World" in text
-        assert "Demo" in text
+        page.wait_for("Boolean(document.querySelector('.jsonrender-card [data-slot=\"card\"]'))", timeout=25)
+        text = page.eval("document.querySelector('.jsonrender-card').textContent")
+        for expected in ("Project overview", "Release readiness", "Revenue", "$48.2k", "Alice", "Ship renderer",
+                         "All checks passed", "Demo", "Follow up", "Docs link"):
+            assert expected in text, expected
+        assert page.eval("document.querySelector('.jsonrender-card [data-slot=\"card\"]').getBoundingClientRect().width") > 600
+        assert page.eval("document.querySelectorAll('.jsonrender-card [data-slot=\"metric\"]').length") == 3
+        assert page.eval("Boolean(document.querySelector('.jsonrender-card [data-slot=\"table\"]'))")
+        assert page.eval("document.querySelector('.jsonrender-card a')?.getAttribute('href')") == "https://example.com/docs"
+        # shadcn styling is actually generated and applied, not unstyled fallback markup
+        styles = page.eval("""(() => {
+          const card = document.querySelector('.jsonrender-card');
+          const btn = [...document.querySelectorAll('.jsonrender-card button')].find(b => b.textContent.includes('Tell me more'));
+          return [getComputedStyle(card).backgroundColor, getComputedStyle(card).borderRadius,
+                  getComputedStyle(btn).backgroundColor, getComputedStyle(btn).color,
+                  getComputedStyle(btn).borderRadius, btn.getAttribute('data-slot')];
+        })()""")
+        assert styles[0] not in ("rgba(0, 0, 0, 0)", "transparent")
+        assert styles[1] == "16px"
+        assert styles[2] not in ("rgba(0, 0, 0, 0)", "transparent")
+        assert styles[3] != styles[2]
+        assert styles[4] != "0px"
+        assert styles[5] == "button"
         page.wait_for("document.body.innerText.includes('卡片已展示')", timeout=25)
         page.wait_for("!document.querySelector('.working-line')", timeout=10)
+
+        # the state-bound continueConversation action resolves $state and sends the next user message
+        page.eval("""[...document.querySelectorAll('.jsonrender-card button')]
+          .find(b => b.textContent.includes('Follow up')).click()""")
+        page.wait_for("document.body.innerText.includes('继续回复已收到') && !document.querySelector('.working-line')",
+                      timeout=25)
+        deadline = time.time() + 5
+        while time.time() < deadline and not (
+            len(srv.requests) >= 2 and any(
+                m.get("role") == "user" and "Follow up from state" in str(m.get("content", ""))
+                for m in srv.requests[-1].get("messages", [])
+            )
+        ):
+            time.sleep(0.05)
+        users = [str(m.get("content", "")) for m in srv.requests[-1]["messages"] if m.get("role") == "user"]
+        assert any("Follow up from state" in text for text in users), users[-2:]
+        assert all("$state" not in text for text in users[-2:])
+        page.set_viewport(390, 844)
+        time.sleep(0.2)
+        overflow = page.eval("""(() => {
+          const card = document.querySelector('.jsonrender-card');
+          return {doc: document.documentElement.scrollWidth <= innerWidth + 1,
+                  card: card.scrollWidth <= card.clientWidth + 1,
+                  tableScroll: getComputedStyle(document.querySelector('[data-slot="table-container"]')).overflowX};
+        })()""")
+        assert overflow == {"doc": True, "card": True, "tableScroll": "auto"}, overflow
         assert not page.exceptions, page.exceptions
         assert not page.console_errors, page.console_errors
     finally:
         stop(httpd, srv)
+
+
+def test_agui_render_ui_open_url_only_allows_http_and_https(tmp_path, isolated_home, page):
+    httpd, srv = _tool_session(tmp_path, isolated_home, page, [
+        {"content": "links", "tool_calls": [("render_ui", {"spec": OPENURL_SPEC})]},
+        {"content": "完成"},
+    ])
+    try:
+        send_message(page, "给我链接")
+        page.wait_for("Boolean(document.querySelector('.jsonrender-card [data-slot=\"card\"]'))", timeout=25)
+        page.eval("window.__opened = []; window.open = function() { window.__opened.push([...arguments]); return null; }")
+        page.eval("""[...document.querySelectorAll('.jsonrender-card button')]
+          .find(b => b.textContent.includes('Safe docs')).click()""")
+        page.wait_for("window.__opened.length === 1")
+        opened = page.eval("window.__opened")
+        assert opened == [["https://example.com/docs", "_blank", "noopener,noreferrer"]]
+        page.eval("""[...document.querySelectorAll('.jsonrender-card button')]
+          .find(b => b.textContent.includes('Js link')).click()""")
+        page.eval("""[...document.querySelectorAll('.jsonrender-card button')]
+          .find(b => b.textContent.includes('Data link')).click()""")
+        time.sleep(0.2)
+        assert page.eval("window.__opened.length") == 1
+        page.wait_for("document.body.innerText.includes('完成') && !document.querySelector('.working-line')", timeout=20)
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd, srv)
+
+
+def test_agui_render_ui_invalid_or_missing_spec_falls_back(tmp_path, isolated_home, page):
+    httpd, srv = _tool_session(tmp_path, isolated_home, page, [
+        {"content": "坏卡片", "tool_calls": [
+            ("render_ui", {"spec": INVALID_SPEC, "title": "Broken"}),
+            ("render_ui", {"title": "No spec"}),
+        ]},
+        {"content": "降级完成"},
+    ])
+    try:
+        send_message(page, "坏卡片")
+        page.wait_for("document.body.innerText.includes('降级完成') && !document.querySelector('.working-line')",
+                      timeout=25)
+        page.wait_for("Boolean(document.querySelector('.jsonrender-card[data-jsonrender-card=\"invalid\"]'))")
+        assert page.eval("document.querySelectorAll('.card-fallback').length") >= 2
+        card_text = page.eval("document.querySelector('.jsonrender-card').textContent")
+        assert "missing" in card_text and "Broken" in card_text
+        raw = page.eval("document.querySelector('.jsonrender-card pre')?.textContent || ''")
+        assert '"root"' in raw and '"missing"' in raw
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd, srv)
+
+
+def test_legacy_openui_history_renders_collapsible_source(tmp_path, isolated_home, page):
+    session.set_trust(tmp_path, True)
+    httpd, hub = server.make_server(tmp_path, 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        sid = hub.create(tmp_path).dir.name
+        log = session.sessions_dir() / sid / "log"
+        log.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        events = [
+            {"kind": "user", "text": "旧卡片", "ts": now},
+            {"kind": "tool_call", "tool": "render_ui",
+             "args": json.dumps({"openui": LEGACY_OPENUI, "title": "Legacy"}), "ts": now + 1},
+            {"kind": "tool_result", "tool": "render_ui", "title": "Legacy", "chars": len(LEGACY_OPENUI),
+             "ts": now + 2},
+            {"kind": "assistant", "text": "旧回复", "ts": now + 3},
+        ]
+        (log / "journal.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
+        page.navigate(server.address(httpd, hub) + f"#{sid}")
+        page.wait_for("Boolean(document.querySelector('.jsonrender-card[data-jsonrender-card=\"legacy\"]'))", timeout=15)
+        assert "Legacy" in page.eval("document.querySelector('.jsonrender-card').textContent")
+        assert page.eval("Boolean(document.querySelector('.legacy-openui summary'))")
+        assert page.eval("document.querySelector('.legacy-openui').open") is False
+        assert "root = Card" in page.eval("document.querySelector('.legacy-openui pre').textContent")
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd)
 
 
 def test_sidebar_sessions_pin_archive_rename_search_and_delete(tmp_path, isolated_home, page):

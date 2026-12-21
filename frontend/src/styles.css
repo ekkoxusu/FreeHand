@@ -1,3 +1,37 @@
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+@custom-variant dark (&:where(.dark, .dark *));
+@source "../node_modules/@json-render/shadcn/dist";
+@source "./";
+
+@theme inline {
+  --color-background: var(--jr-background);
+  --color-foreground: var(--jr-foreground);
+  --color-card: var(--jr-card);
+  --color-card-foreground: var(--jr-card-foreground);
+  --color-popover: var(--jr-popover);
+  --color-popover-foreground: var(--jr-popover-foreground);
+  --color-primary: var(--jr-primary);
+  --color-primary-foreground: var(--jr-primary-foreground);
+  --color-secondary: var(--jr-secondary);
+  --color-secondary-foreground: var(--jr-secondary-foreground);
+  --color-muted: var(--jr-muted);
+  --color-muted-foreground: var(--jr-muted-foreground);
+  --color-accent: var(--jr-accent);
+  --color-accent-foreground: var(--jr-accent-foreground);
+  --color-destructive: var(--jr-destructive);
+  --color-destructive-foreground: var(--jr-destructive-foreground);
+  --color-border: var(--jr-border);
+  --color-input: var(--jr-input);
+  --color-ring: var(--jr-ring);
+  --color-chart-1: var(--jr-chart-1);
+  --color-chart-2: var(--jr-chart-2);
+  --color-chart-3: var(--jr-chart-3);
+  --color-chart-4: var(--jr-chart-4);
+  --color-chart-5: var(--jr-chart-5);
+}
+
 :root {
   --bg: #0d1014;
   --bg-elev: #141920;
@@ -18,6 +52,30 @@
   --live: #5b9dff;
   --warm: #e6a23c;
   --composer-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 8px 24px rgba(0, 0, 0, 0.28);
+  --jr-background: #0d1014;
+  --jr-foreground: #e7ebf2;
+  --jr-card: #141a22;
+  --jr-card-foreground: #e7ebf2;
+  --jr-popover: #18202a;
+  --jr-popover-foreground: #e7ebf2;
+  --jr-primary: #5ad1c4;
+  --jr-primary-foreground: #04211f;
+  --jr-secondary: #1e2836;
+  --jr-secondary-foreground: #e7ebf2;
+  --jr-muted: #1a232e;
+  --jr-muted-foreground: #94a0b4;
+  --jr-accent: #202b3a;
+  --jr-accent-foreground: #e7ebf2;
+  --jr-destructive: #ff7a7a;
+  --jr-destructive-foreground: #2a0909;
+  --jr-border: #293545;
+  --jr-input: #303d50;
+  --jr-ring: #5ad1c4;
+  --jr-chart-1: #5ad1c4;
+  --jr-chart-2: #6ea8fe;
+  --jr-chart-3: #e6a23c;
+  --jr-chart-4: #a78bfa;
+  --jr-chart-5: #f07178;
   color-scheme: dark;
 }
 
@@ -41,7 +99,73 @@ html[data-theme="light"] {
   --live: #2f7fe0;
   --warm: #d9821b;
   --composer-shadow: 0 1px 2px rgba(20, 30, 50, 0.06), 0 8px 24px rgba(20, 30, 50, 0.08);
+  --jr-background: #f5f7fa;
+  --jr-foreground: #1a2230;
+  --jr-card: #ffffff;
+  --jr-card-foreground: #1a2230;
+  --jr-popover: #ffffff;
+  --jr-popover-foreground: #1a2230;
+  --jr-primary: #0e8a7e;
+  --jr-primary-foreground: #ffffff;
+  --jr-secondary: #eef2f7;
+  --jr-secondary-foreground: #1a2230;
+  --jr-muted: #f1f4f9;
+  --jr-muted-foreground: #5d6a7c;
+  --jr-accent: #e9eef5;
+  --jr-accent-foreground: #1a2230;
+  --jr-destructive: #dc2626;
+  --jr-destructive-foreground: #ffffff;
+  --jr-border: #dde4ee;
+  --jr-input: #cdd7e5;
+  --jr-ring: #0e8a7e;
+  --jr-chart-1: #0e8a7e;
+  --jr-chart-2: #2f7fe0;
+  --jr-chart-3: #d9821b;
+  --jr-chart-4: #7c5cd6;
+  --jr-chart-5: #d94a52;
   color-scheme: light;
+}
+
+@layer base {
+  .jsonrender-card *,
+  .jsonrender-card ::before,
+  .jsonrender-card ::after {
+    border-color: var(--jr-border);
+  }
+  .jsonrender-card button,
+  .jsonrender-card input,
+  .jsonrender-card select,
+  .jsonrender-card textarea {
+    font: inherit;
+    color: inherit;
+    padding: 0;
+    background-color: transparent;
+    border: 0;
+  }
+  .jsonrender-card button {
+    appearance: none;
+  }
+  .jsonrender-card h1,
+  .jsonrender-card h2,
+  .jsonrender-card h3,
+  .jsonrender-card h4,
+  .jsonrender-card p,
+  .jsonrender-card pre,
+  .jsonrender-card ul,
+  .jsonrender-card ol {
+    margin: 0;
+    font-size: inherit;
+    font-weight: inherit;
+  }
+  .jsonrender-card a {
+    color: inherit;
+    text-decoration: inherit;
+  }
+  .jsonrender-card img,
+  .jsonrender-card svg {
+    display: block;
+    max-width: 100%;
+  }
 }
 
 * {
@@ -64,10 +188,10 @@ body {
   line-height: 1.55;
 }
 
-button,
-input,
-select,
-textarea {
+button:not(.jsonrender-card *),
+input:not(.jsonrender-card *),
+select:not(.jsonrender-card *),
+textarea:not(.jsonrender-card *) {
   font: inherit;
   color: inherit;
 }
@@ -682,36 +806,73 @@ button {
   white-space: pre-wrap;
 }
 
-/* ---------- OpenUI cards ---------- */
+/* ---------- json-render cards ---------- */
 .ui-msg {
   width: 100%;
   max-width: min(920px, 100%);
 }
-.openui-card {
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 6px 12px 10px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+.jsonrender-card {
+  background: var(--jr-card);
+  color: var(--jr-card-foreground);
+  border: 1px solid var(--jr-border);
+  border-radius: 16px;
+  padding: 4px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.3);
   overflow-x: auto;
-  color: var(--text);
-}
-.openui-card-title {
-  font-size: 11px;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--text-dim);
-  padding: 4px 2px 2px;
-}
-.openui-card [class*="openui"] {
   max-width: 100%;
+  line-height: 1.5;
+}
+.jsonrender-card:not(:has(> [data-slot="card"])) {
+  padding: 16px;
+}
+.jsonrender-card > [data-slot="card"] {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+  max-width: 100%;
+  min-width: 0;
+}
+.jsonrender-card-title {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--jr-muted-foreground);
+  padding: 9px 14px 3px;
+}
+.jsonrender-card [data-slot="table-container"] {
+  overflow-x: auto;
+}
+.jsonrender-card .grid {
+  min-width: 0;
+}
+.jsonrender-card .legacy-openui summary {
+  cursor: pointer;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  color: var(--jr-muted-foreground);
+}
+.jsonrender-card .legacy-openui pre {
+  margin: 0 12px 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--jr-muted);
+  color: var(--jr-foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: pre-wrap;
 }
 .card-fallback {
   background: var(--bg-elev);
   border: 1px solid var(--danger);
   border-radius: 10px;
-  padding: 10px;
+  padding: 10px 12px;
   max-width: 100%;
+}
+.card-fallback pre {
+  max-height: 320px;
+  overflow: auto;
 }
 .card-fallback-title {
   color: var(--danger);
@@ -723,6 +884,12 @@ button {
   color: var(--text-dim);
   font-size: 12px;
   margin-bottom: 4px;
+}
+
+@media (max-width: 600px) {
+  .jsonrender-card .grid[class*="grid-cols-"] {
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  }
 }
 
 /* ---------- composer ---------- */
@@ -2893,8 +3060,8 @@ html[data-theme="light"] .terminal-output {
 html[data-theme="light"] .modal-backdrop {
   background: rgba(20, 30, 50, 0.3);
 }
-html[data-theme="light"] .openui-card {
-  box-shadow: 0 6px 18px rgba(20, 30, 50, 0.08);
+html[data-theme="light"] .jsonrender-card {
+  box-shadow: 0 10px 28px rgba(20, 30, 50, 0.1);
 }
 
 @media (max-width: 820px) {

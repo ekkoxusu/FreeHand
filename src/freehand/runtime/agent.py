@@ -58,7 +58,7 @@ try:                                   # imported as freehand.runtime.agent
     from . import shellenv as _shellenv
     from . import calltrace as _trace
     from . import imagefiles as _images
-    from .openui_prompt import OPENUI_PROMPT
+    from .jsonrender_prompt import JSONRENDER_PROMPT
 except ImportError:                    # run as a script (container mode): its own directory holds the siblings
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import auth as _auth  # noqa: E402
@@ -68,7 +68,7 @@ except ImportError:                    # run as a script (container mode): its o
     import shellenv as _shellenv  # noqa: E402
     import calltrace as _trace  # noqa: E402
     import imagefiles as _images  # noqa: E402
-    from openui_prompt import OPENUI_PROMPT  # noqa: E402
+    from jsonrender_prompt import JSONRENDER_PROMPT  # noqa: E402
 # Re-exported: the stream helpers live with the providers.
 StreamFailure, StreamInterrupted = _providers.StreamFailure, _providers.StreamInterrupted
 iter_sse, read_stream = _providers.iter_sse, _providers.read_stream
@@ -246,7 +246,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "reasoning_summary": "auto | concise | detailed: ask for reasoning summaries to show the person; null = none",
         "service_tier": "openai-responses: processing tier sent unchanged, e.g. priority; null = omit the field",
         "progress_updates": "progress instructions and bounded silence reminders; interactive sessions default to true",
-        "ui_tool": "web/AG-UI chat sessions: register the render_ui tool (openui-lang cards); false to turn it off",
+        "ui_tool": "web/AG-UI chat sessions: register the render_ui tool (json-render cards); false to turn it off",
         "max_output_tokens": "cap on output tokens per model call; null = no cap",
         "parallel_tool_calls": "whether the model may emit several tool calls in one turn (they run in order)",
         "keep_reasoning_items": "keep encrypted reasoning items in the transcript (continuity of reasoning across turns)",
@@ -283,8 +283,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 UI_TOOL_NOTE = ("\n## Interactive UI cards\n\n"
-                "You can show an interactive UI card in the user's web chat by calling the render_ui tool with a valid "
-                "openui-lang program as its `openui` argument. The tool only displays the card; after it returns, "
+                "You can show an interactive UI card in the user's web chat by calling the render_ui tool with a "
+                "complete json-render spec as its `spec` argument. The tool only displays the card; after it returns, "
                 "continue with your text reply. Use a card when a visual, structured or interactive answer helps.\n")
 
 
@@ -292,15 +292,16 @@ def _render_ui_spec() -> dict[str, Any]:
     return {
         "type": "function",
         "name": "render_ui",
-        "description": OPENUI_PROMPT.strip(),
+        "description": JSONRENDER_PROMPT.strip(),
         "parameters": {
             "type": "object",
             "properties": {
-                "openui": {"type": "string",
-                           "description": "Valid openui-lang program defining root = Card(...). No markdown fences."},
+                "spec": {"type": "object",
+                         "description": "Complete json-render Spec: {root, elements, state?}; children reference keys "
+                                        "in elements. No markdown fences."},
                 "title": {"type": "string", "description": "Optional short title for the card."},
             },
-            "required": ["openui"],
+            "required": ["spec"],
             "additionalProperties": False,
         },
     }
@@ -309,7 +310,7 @@ def _render_ui_spec() -> dict[str, Any]:
 def tool_specs(user: str = "root", *, interactive: bool = True, ui_tool: bool = False) -> list[dict[str, Any]]:
     """The one tool, bash. Its description names the account commands run as (root in most task containers).
 
-    Web/AG-UI chat sessions (ui_tool=True) also get render_ui, which renders an openui-lang card in the React UI."""
+    Web/AG-UI chat sessions (ui_tool=True) also get render_ui, which renders a json-render card in the React UI."""
     specs = _tool_specs(user)
     if ui_tool:
         specs.append(_render_ui_spec())
@@ -405,7 +406,7 @@ def image_part(data: bytes) -> dict[str, Any] | None:
             "detail": "auto"}
 
 
-REQUIRED_ARGS = {"bash": ("command",), "render_ui": ("openui",)}
+REQUIRED_ARGS = {"bash": ("command",)}
 NO_RESULT = "[harness] this tool call has no result: the agent process stopped before it returned"
 # The APIs' answers to a tool call without a result (Messages, Responses, Chat Completions).
 UNPAIRED = re.compile(r"`tool_use` ids were found without `tool_result` blocks|No tool output found for function call|"
@@ -424,8 +425,9 @@ def invalid_arguments(name: str | None, args: Any) -> str | None:
     if t is not None and not (isinstance(t, (int, float)) or (isinstance(t, str) and t.strip().isdigit())):
         return "bash: timeout_s must be a number of seconds; nothing was run"
     if name == "render_ui":
-        if not str(args.get("openui") or "").strip():
-            return "render_ui: openui must be a non-empty openui-lang program; nothing was rendered"
+        spec = args.get("spec")
+        if not isinstance(spec, dict) or not spec:
+            return "render_ui: spec must be a non-empty json-render Spec object; nothing was rendered"
         if "title" in args and args["title"] is not None and not isinstance(args["title"], str):
             return "render_ui: title must be a string; nothing was rendered"
     return None
@@ -1633,12 +1635,13 @@ class Agent:
         return self.out_dir / f"t{self.meta['turn']:03d}_c{k}.txt"
 
     def tool_render_ui(self, args: dict[str, Any]) -> str:
-        """Render an OpenUI Lang card in the React/AG-UI chat; validation happens in the front-end renderer."""
-        openui = args.get("openui")
-        if not isinstance(openui, str) or not openui.strip():
-            return "render_ui: openui must be a non-empty openui-lang program; nothing was rendered"
+        """Render a json-render card in the React/AG-UI chat; structure is validated by the front-end renderer."""
+        spec = args.get("spec")
+        if not isinstance(spec, dict) or not spec:
+            return "render_ui: spec must be a non-empty json-render Spec object; nothing was rendered"
         title = args.get("title")
-        self.journal("tool_result", tool="render_ui", title=str(title or "")[:120], chars=len(openui))
+        self.journal("tool_result", tool="render_ui", title=str(title or "")[:120],
+                     chars=len(json.dumps(spec, ensure_ascii=False)))
         return "UI card submitted for rendering in the user's chat. Continue with your text reply."
 
     def tool_bash(self, args: dict[str, Any], k: int) -> str:

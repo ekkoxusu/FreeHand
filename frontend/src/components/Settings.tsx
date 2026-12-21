@@ -539,7 +539,7 @@ export function SettingsPanel({
             <>
               <h3>{t("General")}</h3>
               <Card
-                title={t("OpenUI interactive cards (render_ui tool)")}
+                title={t("Interactive UI cards (render_ui tool)")}
                 detail={t(
                   "Only registered for Web / AG-UI chat sessions. On by default; off, new sessions no longer offer the tool.",
                 )}
@@ -547,7 +547,7 @@ export function SettingsPanel({
                 <Toggle
                   checked={values.ui_tool !== false}
                   onChange={(v) => void saveSetting("ui_tool", v)}
-                  label={t("OpenUI interactive cards (render_ui tool)")}
+                  label={t("Interactive UI cards (render_ui tool)")}
                 />
               </Card>
               <Card title={t("Progress updates")} detail={t("Brief updates before tools, at key findings and when work goes quiet. On by default.")}>
@@ -1562,7 +1562,7 @@ function AboutTab({
         {t("The terminal has the same conversations: freehand -c continues the latest one here, freehand --resume picks one.")}
       </p>
       <p className="muted small">
-        Chat: <span className="mono">POST /ag-ui</span> · OpenUI render_ui · React + TS + Vite
+        Chat: <span className="mono">POST /ag-ui</span> · json-render render_ui · React + TS + Vite
       </p>
     </>
   );

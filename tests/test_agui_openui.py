@@ -1,4 +1,4 @@
-"""AG-UI endpoint, native render_ui tool, OpenUI prompt and server wiring."""
+"""AG-UI endpoint, native render_ui tool, json-render prompt and server wiring."""
 from __future__ import annotations
 
 import json
@@ -9,8 +9,13 @@ from fake_providers import FakeChat
 from freehand import server, session
 from freehand.runtime.agent import tool_specs, invalid_arguments
 
-
-OPENUI = 'root = Card([header, txt])\nheader = CardHeader("Hello", "World")\ntxt = TextContent("Body")'
+JSONRENDER_SPEC = {
+    "root": "card",
+    "elements": {
+        "card": {"type": "Card", "props": {"title": "Hello", "description": "World"}, "children": ["body"]},
+        "body": {"type": "Text", "props": {"text": "Body"}, "children": []},
+    },
+}
 
 
 def _call(base: str, token: str, method: str, path: str, body=None, timeout=30):
@@ -25,17 +30,28 @@ def test_tool_specs_render_ui_only_when_enabled():
     specs = tool_specs("root", ui_tool=True)
     assert [t["name"] for t in specs] == ["bash", "render_ui"]
     ui = specs[1]
-    assert ui["parameters"]["required"] == ["openui"]
-    assert "Allowed components and exact signatures" in ui["description"]
-    assert "CardHeader" in ui["description"] and "Buttons" in ui["description"]
+    params = ui["parameters"]
+    assert params["required"] == ["spec"]
+    assert params["properties"]["spec"]["type"] == "object"
+    assert params["properties"]["title"]["type"] == "string"
+    assert params["additionalProperties"] is False
+    description = ui["description"]
+    assert "json-render" in description and "render_ui" in description
+    for expected in ("Card:", "Stack:", "Table:", "Metric:", "continueConversation", "openUrl",
+                     "Integrity rules", "root", "elements"):
+        assert expected in description, expected
     assert invalid_arguments("render_ui", {}) is not None
-    assert invalid_arguments("render_ui", {"openui": "   "}) is not None
-    assert invalid_arguments("render_ui", {"openui": OPENUI}) is None
+    assert "spec" in invalid_arguments("render_ui", {})
+    assert invalid_arguments("render_ui", {"spec": {}}) is not None
+    assert invalid_arguments("render_ui", {"spec": "root = Card(...)"}) is not None
+    assert invalid_arguments("render_ui", {"spec": JSONRENDER_SPEC, "title": 7}) is not None
+    assert invalid_arguments("render_ui", {"spec": JSONRENDER_SPEC}) is None
+    assert invalid_arguments("render_ui", {"spec": JSONRENDER_SPEC, "title": "Demo"}) is None
 
 
 def test_agui_stream_render_ui_and_settings_toggle(tmp_path, isolated_home):
     srv = FakeChat([
-        {"content": "先看卡片", "tool_calls": [("render_ui", {"openui": OPENUI, "title": "Demo"})]},
+        {"content": "先看卡片", "tool_calls": [("render_ui", {"spec": JSONRENDER_SPEC, "title": "Demo"})]},
         {"content": "卡片已展示。"},
         {"content": "新会话"},
     ])
@@ -69,7 +85,7 @@ def test_agui_stream_render_ui_and_settings_toggle(tmp_path, isolated_home):
         starts = [e for e in events if e["type"] == "TOOL_CALL_START"]
         assert [e["toolCallName"] for e in starts] == ["render_ui"]
         args = json.loads("".join(e["delta"] for e in events if e["type"] == "TOOL_CALL_ARGS"))
-        assert args == {"openui": OPENUI, "title": "Demo"}
+        assert args == {"spec": JSONRENDER_SPEC, "title": "Demo"}
         assert any(e["type"] == "TOOL_CALL_RESULT" and "submitted" in str(e.get("content", "")) for e in events)
         assert "卡片已展示。" in "".join(e.get("delta", "") for e in events if e["type"] == "TEXT_MESSAGE_CONTENT")
         # the first model request carried the bash and render_ui tools
@@ -78,7 +94,7 @@ def test_agui_stream_render_ui_and_settings_toggle(tmp_path, isolated_home):
         assert srv.requests[0]["messages"][0]["content"].count("render_ui") >= 1
 
         hist = json.loads(_call(base, token, "GET", f"/api/sessions/{sid}?history=recent").read())["history"]
-        assert any(h.get("type") == "render_ui" and h["args"]["openui"] == OPENUI for h in hist)
+        assert any(h.get("type") == "render_ui" and h["args"]["spec"] == JSONRENDER_SPEC for h in hist)
 
         # turning ui_tool off affects new sessions, not the one already created
         res = _call(base, token, "POST", "/api/settings", {"key": "ui_tool", "value": False}).read()

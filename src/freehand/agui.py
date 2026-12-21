@@ -2,7 +2,7 @@
 
 A React or any AG-UI client sends a RunAgentInput and receives a stream of typed AG-UI events. Each thread maps to a
 FreeHand web session (its id, or a thread id we remember); the native `render_ui` tool call is streamed as standard
-TOOL_CALL_* events whose arguments carry the OpenUI Lang program, and the React frontend renders it with OpenUI.
+TOOL_CALL_* events whose arguments carry the json-render spec, and the React frontend renders it with json-render.
 """
 from __future__ import annotations
 

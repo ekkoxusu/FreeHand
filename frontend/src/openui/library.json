@@ -1,6 +1,0 @@
-[
-  "Card", "CardHeader", "TextContent", "MarkDownRenderer", "Callout",
-  "Table", "Col", "BarChart", "LineChart", "Series", "PieChart", "Slice",
-  "Form", "FormControl", "Label", "Input", "TextArea", "Select", "SelectItem",
-  "Button", "Buttons", "Tag", "TagBlock", "Steps", "StepsItem", "CodeBlock"
-]
