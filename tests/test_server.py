@@ -213,7 +213,7 @@ def test_only_the_page_that_holds_the_token_is_answered(client):
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
     with opener.open(f"{client.base}/?token={client.hub.token}", timeout=20) as page:   # what `freehand web` opens
         html = page.read().decode()
-        assert "<title>Freehand</title>" in html
+        assert "<title>FreeHand</title>" in html
         assert "default-src 'self'" in page.headers["Content-Security-Policy"]
         assert "Set-Cookie" not in page.headers
     with pytest.raises(urllib.error.HTTPError) as refused:
@@ -223,7 +223,7 @@ def test_only_the_page_that_holds_the_token_is_answered(client):
                                      headers={"Authorization": f"Bearer {client.hub.token}"})
     with urllib.request.urlopen(request, timeout=20) as resp:
         assert json.loads(resp.read())["version"]
-    for name in ("/app.js", "/app.css"):
+    for name in re.findall(r'(?:src|href)="(/assets/[^"]+)"', html):
         with opener.open(client.base + name, timeout=20) as resp:
             assert resp.read()
     with pytest.raises(urllib.error.HTTPError) as bad:
@@ -234,9 +234,9 @@ def test_only_the_page_that_holds_the_token_is_answered(client):
 def test_model_icons_are_public_but_static_files_still_check_the_host(client):
     with urllib.request.urlopen(f"{client.base}/api/model-icons/anthropic.svg", timeout=20) as icon:
         assert icon.status == 200 and icon.read()
-    with urllib.request.urlopen(client.base + "/app.js", timeout=20) as app:
-        assert app.status == 200
-    for path in ("/api/model-icons/anthropic.svg", "/app.js"):
+    with urllib.request.urlopen(client.base + "/favicon.svg", timeout=20) as asset:
+        assert asset.status == 200 and asset.read()
+    for path in ("/api/model-icons/anthropic.svg", "/favicon.svg"):
         with pytest.raises(urllib.error.HTTPError) as refused:
             urllib.request.urlopen(urllib.request.Request(client.base + path,
                                                           headers={"Host": "evil.example:80"}), timeout=20)
@@ -366,10 +366,12 @@ def test_the_web_command_prints_its_address_as_json_and_stops_on_an_interrupt(tm
         opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
         with opener.open(started["url"], timeout=20) as page:
             html = page.read().decode()
-        assert "<title>Freehand</title>" in html
-        for name in ("app.js", "app.css", "favicon.svg", "logo-on-light.svg", "logo-on-dark.svg"):
-            assert name in html
-            with opener.open(started["url"].split("/?")[0] + "/" + name, timeout=20) as asset:   # each one is served
+        assert "<title>FreeHand</title>" in html
+        assets = re.findall(r'(?:src|href)="(/[^"]+)"', html)
+        assert any(a.startswith("/assets/") and a.endswith(".js") for a in assets)
+        assert any(a.startswith("/assets/") and a.endswith(".css") for a in assets)
+        for name in assets:
+            with opener.open(started["url"].split("/?")[0] + name, timeout=20) as asset:   # each one is served
                 assert asset.status == 200 and asset.read()
         token = urllib.parse.parse_qs(urllib.parse.urlsplit(started["url"]).query)["token"][0]
         request = urllib.request.Request(started["url"].split("/?")[0] + "/api/state",
@@ -643,27 +645,30 @@ def test_a_session_is_exported_and_deleted_and_files_are_found_for_a_mention(pro
 
 def test_the_page_comes_in_the_chosen_theme_before_any_script_runs(client):
     # the opening animation and the first paint come before the settings are asked for
-    assert b'<html lang="en" data-theme="dark">' in client.raw("/")[1]
+    assert b'<html lang="zh-CN" data-theme="dark">' in client.raw("/")[1]
     assert client.request("/api/state")[1]["theme"] == "dark"
     session.save_setting("web_theme", "light")
-    assert b'<html lang="en" data-theme="light">' in client.raw("/")[1]
+    assert b'<html lang="zh-CN" data-theme="light">' in client.raw("/")[1]
     session.save_setting("web_theme", "dark")
-    assert b'<html lang="en" data-theme="dark">' in client.raw("/")[1]
+    assert b'<html lang="zh-CN" data-theme="dark">' in client.raw("/")[1]
     session.save_setting("web_theme", "system")
     assert b"data-theme" not in client.raw("/")[1]
 
 
 def test_every_file_of_the_page_is_served_and_the_page_names_them(client):
     page = client.raw("/")[1].decode()
-    for name in ("app.css", "app.js", "md.js", "timeline.js", "favicon.svg", "logo-on-light.svg", "logo-on-dark.svg"):
-        assert name in page
-    for name, kind in (("md.js", "text/javascript; charset=utf-8"), ("timeline.js", "text/javascript; charset=utf-8"),
-                       ("app.css", "text/css; charset=utf-8"),
-                       ("logo-on-dark.svg", "image/svg+xml")):
-        headers, body = client.raw("/" + name)
-        assert headers["Content-Type"] == kind and len(body) > 1000
+    assets = re.findall(r'(?:src|href)="(/[^"]+)"', page)
+    js = [a for a in assets if a.endswith(".js")]
+    css = [a for a in assets if a.endswith(".css")]
+    assert js and css and "favicon.svg" in page
+    headers, body = client.raw(js[0])
+    assert headers["Content-Type"].startswith("text/javascript") and len(body) > 1000
+    headers, body = client.raw(css[0])
+    assert headers["Content-Type"].startswith("text/css") and len(body) > 1000
+    headers, body = client.raw("/favicon.svg")
+    assert headers["Content-Type"] == "image/svg+xml" and body
     # Styles may use embedded images or same-document SVG gradients, never external resources.
-    assert re.findall(r"url\((?!\"data:|#)", client.raw("/app.css")[1].decode()) == []
+    assert re.findall(r"url\((?!\"data:|#)", body.decode()) == []
     with pytest.raises(urllib.error.HTTPError) as missing:
         client.raw("/server.py")
     assert missing.value.code == 404
@@ -736,7 +741,7 @@ def test_shift_enter_in_a_list_starts_the_next_item(tmp_path):
     from pathlib import Path
     if not shutil.which("node"):
         pytest.skip("node is not installed")
-    app = (Path(server.__file__).parent / "web" / "app.js").read_text(encoding="utf-8")
+    app = (Path(server.__file__).parent / "web-legacy" / "app.js").read_text(encoding="utf-8")
     fn = app[app.index("function continueList"):app.index("\nfunction drawThumbs")]
     cases = [("1. buy milk", None), ("note\n  9) nine", None), ("1. a\n2. ", None), ("- item", None),
              ("plain text", None), ("1. ab", 4), ("1. ab", 1)]
@@ -920,7 +925,7 @@ def test_markdown_shows_a_local_image_and_leaves_one_on_the_web_a_link(tmp_path)
     from pathlib import Path as P
     if not shutil.which("node"):
         pytest.skip("node is not installed")
-    md = (P(server.__file__).parent / "web" / "md.js").read_text(encoding="utf-8")
+    md = (P(server.__file__).parent / "web-legacy" / "md.js").read_text(encoding="utf-8")
     script = md + "\nconsole.log(markdown('Here: ![the chart](out/chart.png) and ![x](https://example.com/a.png)'));"
     out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
     assert '<img class="md-img" alt="the chart" data-path="out/chart.png">' in out

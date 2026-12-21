@@ -30,7 +30,7 @@ def test_local_link_type_icons_are_escaped_local_svg(name, kind, icon):
     html = markdown(f"[document]({name})")
     assert f'class="i file-type type-{kind} fi-{icon}"' in html and 'aria-hidden="true"' in html
     assert "style=" not in html                       # the page's CSP allows no style attribute
-    css = (Path(server.__file__).parent / "web" / "file-icons.css").read_text()
+    css = (Path(server.__file__).parent / "web-legacy" / "file-icons.css").read_text()
     assert f".fi-{icon} {{ --fi-light: #" in css
     assert '<svg' in html and 'data-file=' in html
     assert 'src=' not in html
@@ -468,6 +468,6 @@ def test_streamed_text_blocks_share_markdown_fences(page, motion):
 def test_welcome_tagline_is_valid_svg():
     from xml.etree import ElementTree
 
-    root = ElementTree.parse(server.WEB / "welcome-tagline.svg").getroot()
+    root = ElementTree.parse((server.WEB.parent / "web-legacy" / "welcome-tagline.svg")).getroot()
     assert root.tag == "{http://www.w3.org/2000/svg}svg"
     assert root.get("viewBox")

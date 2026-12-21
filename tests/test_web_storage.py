@@ -18,7 +18,7 @@ def test_storage_recovery(case):
         pytest.skip("node is not installed")
     result = subprocess.run(
         [node, str(Path(__file__).with_name("web_storage.js")), case,
-         str(Path(server.__file__).parent / "web" / "state.js")],
+         str(Path(server.__file__).parent / "web-legacy" / "state.js")],
         capture_output=True, text=True, timeout=15,
     )
     assert result.returncode == 0, result.stdout + result.stderr

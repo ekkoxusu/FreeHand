@@ -11,7 +11,7 @@ import pytest
 
 from freehand import server
 
-WEB = Path(server.__file__).parent / "web"
+WEB = Path(server.__file__).parent / "web-legacy"
 
 
 def run(script: str, *files: str) -> object:

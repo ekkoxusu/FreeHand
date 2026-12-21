@@ -546,7 +546,7 @@ def test_snapshots_batch_restore_and_md_js_nested_links(tmp_path):
 
     node = shutil.which("node")
     if node:
-        md_path = Path(server.__file__).parent / "web" / "md.js"
+        md_path = Path(server.__file__).parent / "web-legacy" / "md.js"
         js = (f"const fs=require('fs'), vm=require('vm'); const ctx={{}}; "
               f"vm.runInNewContext(fs.readFileSync({str(md_path)!r}, 'utf8'), ctx); "
               "const h = ctx.markdown('[see https://a.example](https://b.example)'); "
@@ -573,7 +573,7 @@ def test_the_pages_markdown_reads_as_the_model_writes_it(source, wanted):
     node = shutil.which("node")
     if not node:
         pytest.skip("no node")
-    md_path = Path(server.__file__).parent / "web" / "md.js"
+    md_path = Path(server.__file__).parent / "web-legacy" / "md.js"
     js = (f"const fs=require('fs'), vm=require('vm'); const ctx={{}}; "
           f"vm.runInNewContext(fs.readFileSync({str(md_path)!r}, 'utf8'), ctx); "
           f"process.stdout.write(ctx.markdown({json.dumps(source)}));")

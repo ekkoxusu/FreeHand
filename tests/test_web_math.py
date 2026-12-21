@@ -13,7 +13,7 @@ import pytest
 
 from freehand import server
 
-MD = Path(server.__file__).parent / "web" / "md.js"
+MD = Path(server.__file__).parent / "web-legacy" / "md.js"
 ICONS = MD.with_name("file-icons.js")     # loaded before md.js, as the page does
 
 
