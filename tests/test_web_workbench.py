@@ -121,7 +121,7 @@ def test_preview_uses_different_cookie_host_and_blocks_service_origin(client, ch
 
 
 def test_native_and_page_search_use_the_same_switcher():
-    source = (Path(server.__file__).parent / "web" / "app.js").read_text()
+    source = (Path(server.__file__).parent / "web-legacy" / "app.js").read_text()
     native = source[source.index('desktop.onCommand((name, value)'):]
     assert 'else if (name === "find") commandPalette();' in native
 
