@@ -34,8 +34,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from freehand import (__version__, agui, attachments, connections, export, mcp, modelicons, session, ui,
-                      usercommands, workbench)
+from freehand import (__version__, a2a, agui, attachments, bots, connections, export, mcp, modelicons, schedules,
+                      session, ui, usercommands, workbench)
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.html_preview import HTML_FILES, HTMLPreviews
 from freehand.runtime import auth, providers
@@ -278,6 +278,83 @@ class Hub:
         self.workbench = workbench.Workbench(self)
         self.html_previews = HTMLPreviews()
         self.on_shutdown: Any = None                 # a background server: how /api/shutdown stops it
+        bots.ensure_default()
+        cfg = self.bot_settings()
+        self.a2a = a2a.A2AService(runner=self.run_bot_turn, max_hops=cfg["max_hops"],
+                                  rate_limit=cfg["rate_limit"], queue_limit=cfg["queue_limit"],
+                                  concurrency=cfg["concurrency"], call_timeout=cfg["call_timeout"],
+                                  call_timeout_max=cfg["call_timeout_max"])
+        self.scheduler = schedules.Scheduler(runner=self.run_schedule)
+        self.scheduler.start()
+        self._closed = False
+
+    def bot_settings(self) -> dict[str, Any]:
+        try:
+            raw = session.load_settings().get("bots")
+        except Exception:  # noqa: BLE001
+            raw = None
+        raw = raw if isinstance(raw, dict) else {}
+
+        def num(key: str, env: str, default: float, cast: Any = int) -> Any:
+            value = os.environ.get(env)
+            if value is None:
+                value = raw.get(key)
+            try:
+                return cast(value) if value is not None else default
+            except (TypeError, ValueError):
+                return default
+        return {"max_hops": num("max_hops", "FREEHAND_A2A_MAX_HOPS", 8),
+                "rate_limit": num("rate_limit", "FREEHAND_A2A_RATE_LIMIT", 10),
+                "queue_limit": num("queue_limit", "FREEHAND_A2A_QUEUE_LIMIT", 50),
+                "concurrency": num("concurrency", "FREEHAND_A2A_CONCURRENCY", 2),
+                "call_timeout": num("call_timeout_s", "FREEHAND_A2A_CALL_TIMEOUT_S", 120.0, float),
+                "call_timeout_max": num("call_timeout_max_s", "FREEHAND_A2A_CALL_TIMEOUT_MAX_S", 600.0, float),
+                "schedule_timeout_s": num("schedule_timeout_s", "FREEHAND_SCHEDULE_TIMEOUT_S", 600.0, float)}
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.scheduler.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.a2a.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ---- bot auto-runs ------------------------------------------------------------------------------------------ #
+    def _run_controller(self, session_id: str, text: str, timeout: float | None = None) -> tuple[str, str, str]:
+        """Run one turn in an existing session for a bot auto-run; returns (status, error, reply)."""
+        c = self.controller(session_id)
+        self.wire_controller(c)
+        if c.busy:
+            raise RuntimeError("the session is busy with another turn")
+        c.send(text)
+        if c.worker is not None:
+            c.worker.join(timeout)
+            if c.worker.is_alive():
+                c.interrupt()
+                c.worker.join(5)
+                return "timeout", f"run timed out after {timeout:g}s", ""
+        hist = history(c.dir)
+        last_end = next((h for h in reversed(hist) if h.get("type") == "turn_end"), None)
+        status = (last_end or {}).get("status") or "error"
+        if status not in ("replied", "done"):
+            return "failed", str((last_end or {}).get("summary") or status), ""
+        replies = [h.get("text") or "" for h in hist if h.get("type") == "assistant" and h.get("text")]
+        return "ok", "", replies[-1] if replies else ""
+
+    def run_bot_turn(self, bot_id: str, session_id: str, text: str) -> str:
+        status, error, reply = self._run_controller(session_id, text)
+        if status != "ok":
+            raise RuntimeError(error or status)
+        return reply
+
+    def run_schedule(self, bot_id: str, session_id: str, prompt: str) -> tuple[str, str]:
+        status, error, _ = self._run_controller(session_id, prompt, timeout=self.bot_settings()["schedule_timeout_s"])
+        return ("ok", "") if status == "ok" else (status, error)
 
     def issue_ticket(self, scope: str, held: str = "") -> str:
         """A value for one GET scope, so an image/PDF/EventSource URL does not have to carry the session token.
@@ -406,6 +483,7 @@ class Hub:
         c = self.controllers.get(s["id"])
         folder = session.project_path(s)
         return {"id": s["id"], "title": s.get("title") or "", "updated": s["updated"], "asked": s["asked"],
+                "bot": s.get("bot") or "default",
                 "project": Path(folder).name if folder else "No project",
                 "branch": (s.get("worktree") or {}).get("branch") or "",
                 "calls": s.get("turns", 0), "busy": bool(c and (c.busy or c.elsewhere)),
@@ -496,7 +574,22 @@ class Hub:
         rows = next((p["sessions"] for p in projects if p["path"] == str(cwd)), []) if cwd else no_project["sessions"]
         settings = session.load_settings()
         fresh = session.new_config(cwd or self.cwd, interactive=True)
+        bot_rows = []
+        for b in bots.list_bots():
+            mine = [s for s in found if (s.get("bot") or "default") == b["id"] and s.get("interactive")]
+            live = [self.row(s) for s in mine if not s.get("archived")]
+            live.sort(key=lambda r: not r["pinned"])
+            try:
+                ws = str(bots.workspace(b))
+            except Exception:  # noqa: BLE001
+                ws = str(b.get("workspace") or "")
+            bot_rows.append({"id": b["id"], "name": b.get("name") or b["id"],
+                             "description": b.get("description") or "", "enabled": b.get("enabled", True),
+                             "workspace": ws, "unread": self.a2a.unread_count(b["id"]),
+                             "sessions": live, "count": len(live),
+                             "schedules": len(schedules.list_schedules(b["id"]))})
         return {"version": __version__, "message_modes": ["steer", "queue"],
+                "bots": bot_rows,
                 "cwd": str(cwd) if cwd else None, "no_project": no_project,
                 "home": str(Path.home()), "sessions": rows,
                 "image_input_max": attachments.INPUT_MAX, "image_max_bytes": attachments.budget(fresh),
@@ -774,13 +867,76 @@ class Hub:
             found.append((str(name), path.read_bytes()))
         return found
 
-    def create(self, cwd: Path | None, worktree: Any = None) -> Controller:
+    def bot_summary(self, b: dict[str, Any]) -> dict[str, Any]:
+        return {"id": b["id"], "name": b.get("name") or b["id"], "description": b.get("description") or "",
+                "enabled": b.get("enabled", True), "model": b.get("model"), "provider": b.get("provider"),
+                "unread": self.a2a.unread_count(b["id"]), "skills": bots.skills(b["id"])}
+
+    def bot_detail(self, bot_id: str) -> dict[str, Any]:
+        b = bots.get_bot(bot_id)
+        settings = session.load_settings()
+        try:
+            workspace = str(bots.workspace(b))
+        except bots.BotError as exc:
+            workspace = str(b.get("workspace") or "")
+            workspace_error = str(exc)
+        else:
+            workspace_error = ""
+        global_mcp = [{"name": n, "target": mcp.describe(spec), "kind": "url" if spec.get("url") else "command"}
+                      for n, spec in mcp.servers(settings).items()]
+        skill_rows = []
+        skill_root = bots.bot_dir(bot_id) / "skills"
+        for path in sorted(skill_root.glob("*/SKILL.md")) if skill_root.is_dir() else []:
+            try:
+                meta = session.front_matter(path.read_text(encoding="utf-8", errors="replace")[:8000])
+            except OSError:
+                continue
+            name = meta.get("name") or path.parent.name
+            skill_rows.append({"name": name,
+                               "description": " ".join((meta.get("description") or "").split())[:500],
+                               "path": str(path)})
+        return {"bot": b, "summary": self.bot_summary(b), "workspace": workspace,
+                "workspace_error": workspace_error, "soul": bots.soul_text(bot_id),
+                "memory": bots.memory_files(bot_id), "skills": skill_rows,
+                "commands": bots.commands(bot_id), "mcp_servers": global_mcp,
+                "mcp_whitelist": list(b.get("mcp_servers") or []) if isinstance(b.get("mcp_servers"), list) else [],
+                "schedules": schedules.list_schedules(bot_id), "runs": schedules.runs(bot_id, limit=100),
+                "unread": self.a2a.unread_count(bot_id)}
+
+    def bot_create(self, data: dict[str, Any]) -> dict[str, Any]:
+        bot_id = str(data.get("id") or "").strip()
+        if not bots.valid_id(bot_id):
+            raise ApiError(400, "Invalid bot id: use lowercase letters, digits and hyphens, up to 32 characters.")
+        if (bots.bot_dir(bot_id) / "bot.json").is_file():
+            raise ApiError(409, f"A bot called {bot_id!r} already exists.")
+        mcp_servers = data.get("mcp_servers")
+        if mcp_servers is not None and not isinstance(mcp_servers, list):
+            raise ApiError(400, "mcp_servers must be a list of server names.")
+        try:
+            b = bots.create_bot(bot_id, name=data.get("name"), description=data.get("description"),
+                                model=data.get("model"), provider=data.get("provider"),
+                                workspace=data.get("workspace"), soul=data.get("soul"),
+                                mcp_servers=mcp_servers)
+        except bots.BotError as exc:
+            if "already exists" in str(exc):
+                raise ApiError(409, str(exc)) from None
+            raise ApiError(400, str(exc)) from None
+        return {"bot": self.bot_summary(b), "detail": self.bot_detail(b["id"])}
+
+    def create(self, cwd: Path | None, worktree: Any = None, bot: str | None = None) -> Controller:
         """A new session in *cwd*, started as the terminal interface starts one: whether the folder's AGENTS.md and
         skills are loaded follows whether it is trusted, and a folder nobody has decided about is asked about first
-        (code "needs_trust")."""
+        (code "needs_trust"). With *bot*, cwd defaults to the bot's workspace."""
         if self.workbench.config_problem():
             raise ApiError(409, "Fix the invalid configuration in Service health before starting a conversation.")
-        if cwd is not None and session.trust(cwd) is None:
+        workspace: Path | None = None
+        if bot is not None:
+            bot_info = bots.get_bot(bot)
+            workspace = bots.workspace(bot_info)
+            if cwd is None:
+                cwd = workspace
+        trusted_ws = workspace is not None and cwd is not None and cwd.resolve() == workspace
+        if cwd is not None and session.trust(cwd) is None and not trusted_ws:
             raise ApiError(409, "Do you trust the files in this folder?", "needs_trust",
                            project=session.project_key(cwd))
         if worktree and cwd is not None:              # a branch and folder of its own, then the session in it
@@ -790,9 +946,9 @@ class Hub:
             base = str(worktree.get("base") or "")
             target = gitflow.new_worktree(cwd, worktree.get("branch"), base)
             d = session.create(target, interactive=True, worktree={"project": cwd, "branch": worktree["branch"],
-                                                                   "base": base}, web=True)
+                                                                   "base": base}, web=True, bot=bot)
         else:
-            d = session.create(cwd, interactive=True, web=True)
+            d = session.create(cwd, interactive=True, web=True, bot=bot)
         if str(cwd) in ((session.load_settings().get("web_projects") or {}).get("hidden") or []):
             self.list_project(cwd, True)              # worked in again: it is a project of the sidebar again
         with self.lock:
@@ -937,6 +1093,8 @@ class Handler(BaseHTTPRequestHandler):
             self.json(exc.payload, exc.status)
         except (ControlError, session.SettingsError) as exc:
             self.json({"error": str(exc), "code": "refused", "detail": getattr(exc, "detail", "")}, 409)
+        except (bots.BotError, schedules.ScheduleError, a2a.A2AError) as exc:
+            self.json({"error": str(exc), "code": "refused"}, int(getattr(exc, "status", 400)))
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as exc:  # noqa: BLE001
@@ -1002,6 +1160,40 @@ class Handler(BaseHTTPRequestHandler):
         elif parts == ["api", "files"]:
             cwd = hub.location(query)
             self.json({"files": hub.files(cwd, query.get("q", "")) if cwd else []})
+        elif parts == ["api", "bots"]:
+            self.json({"bots": [hub.bot_summary(b) for b in bots.list_bots()]})
+        elif len(parts) == 3 and parts[:2] == ["api", "bots"]:
+            self.json(hub.bot_detail(parts[2]))
+        elif len(parts) == 4 and parts[:2] == ["api", "bots"] and parts[3] == "schedules":
+            bots.get_bot(parts[2])
+            self.json({"schedules": schedules.list_schedules(parts[2]), "runs": schedules.runs(parts[2], limit=200)})
+        elif len(parts) == 4 and parts[:2] == ["api", "bots"] and parts[3] == "inbox":
+            bot_id = parts[2]
+            bots.get_bot(bot_id)
+            unread_only = query.get("unread_only") in ("1", "true", "yes")
+            self.json({"messages": hub.a2a.inbox(bot_id, unread_only=unread_only),
+                       "unread": hub.a2a.unread_count(bot_id)})
+        elif len(parts) == 4 and parts[:2] == ["api", "bots"] and parts[3] == "threads":
+            bots.get_bot(parts[2])
+            self.json({"threads": hub.a2a.threads(parts[2])})
+        elif len(parts) == 5 and parts[:2] == ["api", "bots"] and parts[3] == "threads":
+            bots.get_bot(parts[2])
+            self.json(hub.a2a.read_thread(parts[2], parts[4]))
+        elif len(parts) == 5 and parts[:2] == ["api", "bots"] and parts[3] == "memory" and parts[4] == "search":
+            self.json({"hits": bots.memory_search(parts[2], query.get("q", ""))})
+        elif len(parts) == 4 and parts[:2] == ["api", "bots"] and parts[3] == "memory":
+            bots.get_bot(parts[2])
+            self.json({"files": bots.memory_files(parts[2])})
+        elif parts == ["api", "a2a", "inbox"]:
+            bot_id = str(query.get("bot") or "")
+            bots.get_bot(bot_id)
+            unread_only = query.get("unread_only") in ("1", "true", "yes")
+            self.json({"messages": hub.a2a.inbox(bot_id, unread_only=unread_only),
+                       "unread": hub.a2a.unread_count(bot_id)})
+        elif parts == ["api", "a2a", "threads"]:
+            bot_id = str(query.get("bot") or "")
+            bots.get_bot(bot_id)
+            self.json({"threads": hub.a2a.threads(bot_id)})
         elif len(parts) == 4 and parts[:2] == ["api", "mcp"] and parts[3] == "tools":
             spec = mcp.servers(session.load_settings()).get(parts[2])
             if spec is None:
@@ -1189,6 +1381,8 @@ class Handler(BaseHTTPRequestHandler):
             self.json({"error": str(exc), "code": exc.code}, exc.status)
         except (ControlError, session.SettingsError) as exc:
             self.json({"error": str(exc), "code": "refused", "detail": getattr(exc, "detail", "")}, 409)
+        except (bots.BotError, schedules.ScheduleError, a2a.A2AError) as exc:
+            self.json({"error": str(exc), "code": "refused"}, int(getattr(exc, "status", 400)))
         except Exception as exc:  # noqa: BLE001
             self.json(unexpected(exc), 500)
 
@@ -1216,7 +1410,75 @@ class Handler(BaseHTTPRequestHandler):
             session.set_trust(hub.folder(data.get("cwd")), bool(data.get("trusted")))
             return {"ok": True}
         if parts == ["api", "sessions"]:
-            return {"id": hub.create(hub.location(data), data.get("worktree")).dir.name}
+            bot = data.get("bot")
+            if bot is not None and "cwd" not in data and "project" not in data \
+                    and data.get("no_project") not in (True, "1"):
+                cwd = None
+            else:
+                cwd = hub.location(data)
+            return {"id": hub.create(cwd, data.get("worktree"), bot=str(bot) if bot is not None else None).dir.name}
+        if parts == ["api", "bots"]:
+            return hub.bot_create(data)
+        if len(parts) == 3 and parts[:2] == ["api", "bots"]:
+            fields = {k: data[k] for k in ("name", "description", "model", "provider", "workspace", "enabled",
+                                           "mcp_servers") if k in data}
+            b = bots.update_bot(parts[2], fields)
+            return {"bot": hub.bot_summary(b), "detail": hub.bot_detail(b["id"])}
+        if len(parts) == 4 and parts[:2] == ["api", "bots"]:
+            bot_id, action = parts[2], parts[3]
+            if action == "delete":
+                bots.delete_bot(bot_id)
+                return {"ok": True}
+            if action == "soul":
+                bots.get_bot(bot_id)
+                bots.write_soul(bot_id, str(data.get("content") or ""))
+                return {"ok": True, "soul": bots.soul_text(bot_id)}
+            if action == "memory":
+                if data.get("delete"):
+                    path = bots.memory_file(bot_id, str(data.get("file") or ""))
+                    if path.name == "MEMORY.md" and path.parent == bots.bot_dir(bot_id):
+                        path.write_text("", encoding="utf-8")
+                    else:
+                        try:
+                            path.unlink()
+                        except FileNotFoundError:
+                            pass
+                    return {"ok": True, "memory": bots.memory_files(bot_id)}
+                result = bots.memory_write(bot_id, str(data.get("file") or "MEMORY.md"),
+                                           str(data.get("content") or ""), str(data.get("mode") or "replace"))
+                return {**result, "memory": bots.memory_files(bot_id)}
+            if action == "schedules":
+                sched = schedules.add_schedule(
+                    bot_id, str(data.get("name") or ""), cron=data.get("cron"), at=data.get("at"),
+                    prompt=data.get("prompt"), command=data.get("command"),
+                    enabled=bool(data.get("enabled", True)))
+                return {"schedule": sched, "schedules": schedules.list_schedules(bot_id)}
+        if len(parts) == 6 and parts[:2] == ["api", "bots"] and parts[3] == "schedules":
+            bot_id, name, action = parts[2], parts[4], parts[5]
+            bots.get_bot(bot_id)
+            if action == "delete":
+                schedules.remove_schedule(bot_id, name)
+                return {"ok": True, "schedules": schedules.list_schedules(bot_id)}
+            if action == "toggle":
+                sched = schedules.toggle_schedule(bot_id, name, bool(data.get("enabled")))
+                return {"schedule": sched, "schedules": schedules.list_schedules(bot_id)}
+            if action == "run":
+                return hub.scheduler.run_now(bot_id, name)
+        if parts == ["api", "a2a", "send"]:
+            msg = hub.a2a.send_message(str(data.get("from") or ""), str(data.get("to") or ""),
+                                       type=str(data.get("type") or "ask"), subject=str(data.get("subject") or ""),
+                                       body=str(data.get("body") or ""), thread_id=data.get("thread_id") or None)
+            return {"message": msg, "message_id": msg["id"], "thread_id": msg["thread_id"]}
+        if parts == ["api", "a2a", "reply"]:
+            msg = hub.a2a.reply(str(data.get("from") or ""), str(data.get("message_id") or ""),
+                                str(data.get("body") or ""))
+            return {"message": msg, "message_id": msg["id"], "thread_id": msg["thread_id"]}
+        if parts == ["api", "a2a", "call"]:
+            result = hub.a2a.call_bot(str(data.get("from") or ""), str(data.get("to") or ""),
+                                      str(data.get("task") or ""), timeout_s=data.get("timeout_s"))
+            return result
+        if parts == ["api", "a2a", "read-thread"]:
+            return hub.a2a.read_thread(str(data.get("bot") or ""), str(data.get("thread_id") or ""))
         if parts == ["api", "projects"]:
             return {"path": hub.list_project(data.get("path"), not data.get("remove"))}
         if parts == ["api", "settings"]:
@@ -1355,6 +1617,9 @@ class Handler(BaseHTTPRequestHandler):
         except ApiError as exc:
             self.json(exc.payload, exc.status)
             return
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        if "bot" in query and not payload.get("bot"):
+            payload["bot"] = query["bot"][0]
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -1388,6 +1653,7 @@ def make_server(cwd: Path, port: int = 0) -> tuple[ThreadingHTTPServer, Hub]:
     close = httpd.server_close
 
     def close_workbench() -> None:
+        hub.close()
         for controller in list(hub.controllers.values()):
             controller.closed = True
             controller.suggestions.cancel()
@@ -1395,7 +1661,14 @@ def make_server(cwd: Path, port: int = 0) -> tuple[ThreadingHTTPServer, Hub]:
         hub.html_previews.close()
         close()
 
+    original_shutdown = httpd.shutdown
+
+    def shutdown() -> None:
+        hub.close()
+        original_shutdown()
+
     httpd.server_close = close_workbench
+    httpd.shutdown = shutdown
     return httpd, hub
 
 

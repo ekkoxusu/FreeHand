@@ -39,6 +39,7 @@ type Item =
 interface Props {
   sessionId: string;
   onSessionMetaChanged?: () => void;
+  onBotsChanged?: () => void;
   onBusyChange?: (busy: boolean) => void;
   onTitleChanged?: () => void;
   onSessionDeleted?: () => void;
@@ -333,6 +334,7 @@ const LOCAL_COMMANDS: [string, string][] = [
 export function Chat({
   sessionId,
   onSessionMetaChanged,
+  onBotsChanged,
   onBusyChange,
   onTitleChanged,
   onSessionDeleted,
@@ -1131,6 +1133,10 @@ export function Chat({
   };
 
   const onCardAction = (event: CardActionEvent) => {
+    if (event.type === "bot_created") {
+      onBotsChanged?.();
+      return;
+    }
     const action = normalizeCardAction(event);
     if (action.openUrl) window.open(action.openUrl, "_blank", "noopener,noreferrer");
     if (action.send) void submitMessage(action.send, "steer", [], []);

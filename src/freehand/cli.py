@@ -626,7 +626,8 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
         # a slash command that is a message (yours, a trusted project's, a skill, /init, /review) is sent as the
         # text it stands for, as the terminal sends it
         task = usercommands.expand(cwd, task.strip(), project=trusted, taken=ui.COMMANDS) or task.strip()
-        (d / "task.md").write_text(session.context_block(cwd, project=trusted)
+        (d / "task.md").write_text(session.context_block(cwd, project=trusted,
+                                                         bot=session.info(d).get("bot") or "default")
                                    + task + "\n", encoding="utf-8")
         rc, summary = ui.run_headless(d, console=console, json_out=json_out)
     if summary:
@@ -846,18 +847,43 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     """The person's MCP servers: list, add, remove; and what the model runs from bash: tools, call."""
     import re
 
-    from freehand import mcp, session
+    from freehand import botmcp, mcp, session
     settings = session.read_settings()
     raw = settings.get("mcp_servers") if isinstance(settings.get("mcp_servers"), dict) else {}
-    known = mcp.servers(settings)
+    known = {**mcp.servers(settings), "bots": botmcp.spec()}
     action = args.action or "list"
+    if action == "_bots":
+        return botmcp.serve_stdio()
+    acp_session = False
     if action in ("list", "tools", "call") and os.environ.get("FREEHAND_SESSION"):
         from freehand import acp_mcp
         try:
-            known = acp_mcp.servers(settings, Path(os.environ["FREEHAND_SESSION"]))
+            acp_session = acp_mcp.binding(Path(os.environ["FREEHAND_SESSION"])) is not None
+        except Exception:  # noqa: BLE001 - a broken binding is still an ACP session
+            acp_session = True
+        try:
+            known = {**acp_mcp.servers(settings, Path(os.environ["FREEHAND_SESSION"])), "bots": botmcp.spec()}
         except mcp.McpError as exc:
             print(exc, file=sys.stderr)
             return 1
+    bot_id = os.environ.get("FREEHAND_BOT_ID", "").strip()
+    if bot_id and not acp_session and action in ("list", "tools", "call", "_daemon", "add", "remove"):
+        from freehand import bots
+        try:
+            bot = bots.get_bot(bot_id)
+        except bots.BotError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        if action in ("add", "remove"):
+            print("MCP servers cannot be changed from inside a bot session.", file=sys.stderr)
+            return 2
+        allowed = bots.effective_mcp_names(bot, list(mcp.servers(settings)))
+        if action == "list":
+            known = {k: v for k, v in known.items() if k in allowed}
+        elif action in ("tools", "call", "_daemon") and args.server not in allowed:
+            print(f"MCP server {args.server!r} is not enabled for bot {bot_id!r}."
+                  + (f" Enabled: {', '.join(allowed)}." if allowed else ""), file=sys.stderr)
+            return 2
     if action == "list":
         for name, spec in known.items():
             tag = " (persistent)" if spec.get("persistent") else ""
@@ -868,6 +894,9 @@ def cmd_mcp(args: argparse.Namespace) -> int:
                   "`freehand mcp add NAME --url URL`.")
         return 0
     if action == "add":
+        if args.server == "bots":
+            print("The built-in bots server cannot be changed.", file=sys.stderr)
+            return 2
         pairs = {}
         for kind, items in (("env", args.env), ("headers", args.header)):
             bad = [i for i in items if "=" not in i]
@@ -889,6 +918,9 @@ def cmd_mcp(args: argparse.Namespace) -> int:
               f"`freehand mcp tools {args.server}` checks that it answers.")
         return 0
     if action == "remove":
+        if args.server == "bots":
+            print("The built-in bots server cannot be removed.", file=sys.stderr)
+            return 2
         if args.server not in raw:
             print(f"No MCP server is called {args.server!r}.", file=sys.stderr)
             return 1
@@ -941,6 +973,191 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     return 0
 
 
+def _require_bot_id(value: str | None, what: str = "--from") -> str:
+    from freehand import botclient
+    bot_id = (value or os.environ.get("FREEHAND_BOT_ID") or "").strip()
+    if not bot_id:
+        raise botclient.BotClientError(f"Which bot? Pass {what} BOT or run inside a bot session (FREEHAND_BOT_ID).")
+    return bot_id
+
+
+def _print_json(data: Any) -> None:
+    print(json.dumps(data, ensure_ascii=False, indent=1))
+
+
+def cmd_bot(args: argparse.Namespace) -> int:
+    """`freehand bot ...`: talk to the running web server's bot API for people and scripts."""
+    from freehand import botclient
+    from freehand.botclient import quote
+    action = args.bot_action or "list"
+    try:
+        if action == "list":
+            data = botclient.get("/api/bots")
+            for b in data.get("bots", []):
+                unread = f"  unread={b.get('unread', 0)}" if b.get("unread") else ""
+                status = "" if b.get("enabled", True) else "  (disabled)"
+                print(f"{b.get('id')}  {b.get('name') or ''}{status}{unread}  {b.get('description') or ''}".rstrip())
+            return 0
+        if action == "show":
+            detail = botclient.get(f"/api/bots/{quote(args.id)}")
+            if args.json:
+                _print_json(detail)
+            else:
+                bot = detail.get("bot") or {}
+                print(f"{bot.get('id')}  {bot.get('name') or ''}")
+                if bot.get("description"):
+                    print(bot["description"])
+                print(f"workspace: {detail.get('workspace')}")
+                print(f"skills: {', '.join(s.get('name') for s in detail.get('skills', [])) or '-'}")
+                print(f"commands: {', '.join(c['name'] for c in detail.get('commands', [])) or '-'}")
+                print(f"schedules: {', '.join(s.get('name') for s in detail.get('schedules', [])) or '-'}")
+            return 0
+        if action == "create":
+            body = {"id": args.id}
+            for key in ("name", "description", "model", "provider", "workspace"):
+                value = getattr(args, key, None)
+                if value:
+                    body[key] = value
+            if args.soul_file:
+                body["soul"] = Path(args.soul_file).read_text(encoding="utf-8")
+            elif args.soul:
+                body["soul"] = args.soul
+            data = botclient.post("/api/bots", body)
+            bot = data.get("bot") or {}
+            print(f"Created bot {bot.get('id')} ({bot.get('name') or ''}).")
+            return 0
+        if action == "remove":
+            botclient.post(f"/api/bots/{quote(args.id)}/delete", {})
+            print(f"Removed bot {args.id}.")
+            return 0
+        if action == "msg":
+            sender = _require_bot_id(args.from_bot)
+            body = sys.stdin.read() if args.body == "-" else args.body
+            data = botclient.post("/api/a2a/send", {
+                "from": sender, "to": args.to, "type": args.type, "subject": args.subject or "", "body": body,
+                **({"thread_id": args.thread} if args.thread else {})})
+            print(f"{data.get('message_id')}  thread {data.get('thread_id')}")
+            return 0
+        if action == "inbox":
+            bot_id = _require_bot_id(args.bot, "--bot")
+            data = botclient.get(f"/api/bots/{quote(bot_id)}/inbox", unread_only=bool(args.unread))
+            if args.json:
+                _print_json(data)
+            else:
+                for m in data.get("messages", []):
+                    mark = " " if m.get("read") else "*"
+                    print(f"{mark} {m.get('id')}  {m.get('time')}  {m.get('from')} -> {m.get('to')}  "
+                          f"{m.get('type')}  {m.get('status')}  {m.get('subject') or ''}")
+                if not data.get("messages"):
+                    print("No messages.")
+            return 0
+        if action == "read":
+            bot_id = _require_bot_id(args.bot, "--bot")
+            data = botclient.get(f"/api/bots/{quote(bot_id)}/threads/{quote(args.thread)}")
+            if args.json:
+                _print_json(data)
+            else:
+                print(f"Thread {data.get('thread_id')} — {data.get('subject') or ''}")
+                for m in data.get("messages", []):
+                    print(f"[{m.get('type')}/{m.get('status')}] {m.get('from')} -> {m.get('to')}: {m.get('body')}")
+            return 0
+        if action == "reply":
+            sender = _require_bot_id(args.from_bot)
+            body = sys.stdin.read() if args.body == "-" else args.body
+            data = botclient.post("/api/a2a/reply", {"from": sender, "message_id": args.message_id, "body": body})
+            print(f"{data.get('message_id')}  thread {data.get('thread_id')}")
+            return 0
+        if action == "call":
+            sender = _require_bot_id(args.from_bot)
+            body: dict[str, Any] = {"from": sender, "to": args.to, "task": args.task}
+            if args.timeout is not None:
+                body["timeout_s"] = args.timeout
+            data = botclient.post("/api/a2a/call", body, timeout=max(30.0, float(args.timeout or 120) + 30))
+            if data.get("status") != "ok":
+                print(data.get("error") or data.get("status") or "call failed", file=sys.stderr)
+                return 1
+            print(data.get("reply") or "")
+            return 0
+    except botclient.BotClientError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(f"Unknown bot action {action!r}.", file=sys.stderr)
+    return 2
+
+
+def cmd_schedule(args: argparse.Namespace) -> int:
+    """`freehand schedule ...`: list, add, remove, toggle, run and inspect a bot's schedules."""
+    from freehand import botclient
+    from freehand.botclient import quote
+    action = args.schedule_action or "list"
+    try:
+        if action in ("list", "history"):
+            bot_id = _require_bot_id(args.bot, "--bot")
+            data = botclient.get(f"/api/bots/{quote(bot_id)}/schedules")
+            if action == "list" and args.json:
+                _print_json(data)
+                return 0
+            if action == "list":
+                rows = data.get("schedules", [])
+                for s in rows:
+                    when = f"cron {s['cron']}" if s.get("cron") else f"at {s.get('at')}"
+                    what = f"command {s['command']}" if s.get("command") else "prompt"
+                    state = "on" if s.get("enabled", True) else "off"
+                    print(f"{s.get('name')}  {when}  {what}  {state}")
+                if not rows:
+                    print("No schedules.")
+                return 0
+            rows = data.get("runs", [])
+            if args.name:
+                rows = [r for r in rows if r.get("task") == args.name]
+            if args.json:
+                _print_json(rows)
+                return 0
+            for r in rows:
+                print(f"{r.get('time')}  {r.get('task')}  {r.get('status')}  {r.get('duration_s', 0):.2f}s  "
+                      f"{r.get('session_id') or '-'}  {r.get('error') or ''}".rstrip())
+            if not rows:
+                print("No runs.")
+            return 0
+        if action == "add":
+            bot_id = _require_bot_id(args.bot, "--bot")
+            body = {"name": args.name, "enabled": not args.disabled}
+            for key in ("cron", "at", "prompt"):
+                value = getattr(args, key, None)
+                if value:
+                    body[key] = value
+            if args.cmd_file:
+                body["command"] = args.cmd_file
+            data = botclient.post(f"/api/bots/{quote(bot_id)}/schedules", body)
+            print(f"Saved schedule {args.name} for {bot_id}.")
+            return 0
+        if action == "remove":
+            bot_id = _require_bot_id(args.bot, "--bot")
+            botclient.post(f"/api/bots/{quote(bot_id)}/schedules/{quote(args.name)}/delete", {})
+            print(f"Removed schedule {args.name}.")
+            return 0
+        if action == "toggle":
+            bot_id = _require_bot_id(args.bot, "--bot")
+            state = args.state.strip().lower()
+            if state not in ("on", "off", "true", "false", "enable", "disable", "enabled", "disabled"):
+                print("State must be on or off.", file=sys.stderr)
+                return 2
+            enabled = state in ("on", "true", "enable", "enabled")
+            botclient.post(f"/api/bots/{quote(bot_id)}/schedules/{quote(args.name)}/toggle", {"enabled": enabled})
+            print(f"Schedule {args.name} is {'on' if enabled else 'off'}.")
+            return 0
+        if action == "run":
+            bot_id = _require_bot_id(args.bot, "--bot")
+            data = botclient.post(f"/api/bots/{quote(bot_id)}/schedules/{quote(args.name)}/run", {})
+            print(json.dumps(data, ensure_ascii=False))
+            return 0
+    except botclient.BotClientError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(f"Unknown schedule action {action!r}.", file=sys.stderr)
+    return 2
+
+
 def cmd_acp(args: argparse.Namespace) -> int:
     from freehand import acp
     overrides = {k: v for k, v in (("model", args.session_model), ("reasoning_effort", args.session_effort),
@@ -967,6 +1184,16 @@ def cmd_web(args: argparse.Namespace) -> int:
         print(f"Could not listen on 127.0.0.1:{args.port} ({exc}).", file=sys.stderr)
         return 1
     url = server.address(httpd, hub)
+    state_path = daemon.state_path()
+    state = {"url": url, "token": hub.token, "pid": os.getpid(), "started": time.time()}
+    try:                                             # CLI/MCP find the running server through web.json
+        state_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(state_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(state))
+        os.chmod(state_path, 0o600)
+    except OSError:
+        pass
     if args.json:                                    # one line for the program that started us
         print(json.dumps({"url": url, "version": __version__}), flush=True)
     else:
@@ -986,6 +1213,12 @@ def cmd_web(args: argparse.Namespace) -> int:
             if c.worker:
                 c.worker.join(15)
         httpd.server_close()
+        try:
+            current = json.loads(state_path.read_text(encoding="utf-8"))
+            if current.get("pid") == os.getpid():
+                state_path.unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
     return 0
 
 
@@ -1315,6 +1548,7 @@ def main(argv: list[str] | None = None) -> int:
     m.add_parser("remove", help="remove a server").add_argument("server", metavar="NAME")
     d_mcp = m.add_parser("_daemon", help=argparse.SUPPRESS)
     d_mcp.add_argument("server", metavar="NAME")
+    m.add_parser("_bots", help=argparse.SUPPRESS)
     t = m.add_parser("tools", help="a server's tools; with a tool's name, its description and input schema")
     t.add_argument("server", metavar="NAME")
     t.add_argument("tool", nargs="?")
@@ -1326,6 +1560,73 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("arguments", nargs="?", default="{}")
     for x in (t, c):
         x.add_argument("--timeout", type=float, default=120.0, help="seconds to wait for the server (default 120)")
+    p = sub.add_parser("bot", help="bots: list, show, create, remove, and A2A msg/inbox/read/reply/call")
+    p.set_defaults(func=cmd_bot)
+    bp = p.add_subparsers(dest="bot_action")
+    bp.add_parser("list", help="list bots")
+    bshow = bp.add_parser("show", help="show one bot")
+    bshow.add_argument("id")
+    bshow.add_argument("--json", action="store_true")
+    bcreate = bp.add_parser("create", help="create a bot")
+    bcreate.add_argument("id")
+    for opt in ("name", "description", "model", "provider", "workspace"):
+        bcreate.add_argument(f"--{opt}")
+    bcreate.add_argument("--soul", help="initial SOUL.md text")
+    bcreate.add_argument("--soul-file", help="read initial SOUL.md from this file")
+    bremove = bp.add_parser("remove", help="remove a bot (default cannot be removed)")
+    bremove.add_argument("id")
+    bmsg = bp.add_parser("msg", help="send an A2A message: `msg TO BODY`")
+    bmsg.add_argument("to")
+    bmsg.add_argument("body", nargs="?", default="-")
+    bmsg.add_argument("--type", choices=["ask", "tell"], default="ask")
+    bmsg.add_argument("--subject", default="")
+    bmsg.add_argument("--thread")
+    bmsg.add_argument("--from", dest="from_bot")
+    binbox = bp.add_parser("inbox", help="list messages for a bot")
+    binbox.add_argument("--bot")
+    binbox.add_argument("--unread", action="store_true")
+    binbox.add_argument("--json", action="store_true")
+    bread = bp.add_parser("read", help="read a thread (marks this bot's messages read)")
+    bread.add_argument("thread")
+    bread.add_argument("--bot")
+    bread.add_argument("--json", action="store_true")
+    breply = bp.add_parser("reply", help="reply to a message: `reply MESSAGE_ID BODY`")
+    breply.add_argument("message_id")
+    breply.add_argument("body", nargs="?", default="-")
+    breply.add_argument("--from", dest="from_bot")
+    bcall = bp.add_parser("call", help="synchronously call a bot: `call TO TASK`")
+    bcall.add_argument("to")
+    bcall.add_argument("task")
+    bcall.add_argument("--timeout", type=float)
+    bcall.add_argument("--from", dest="from_bot")
+    p = sub.add_parser("schedule", help="a bot's scheduled tasks: list, add, remove, toggle, run, history")
+    p.set_defaults(func=cmd_schedule)
+    sp = p.add_subparsers(dest="schedule_action")
+    slist = sp.add_parser("list", help="list a bot's schedules")
+    slist.add_argument("--bot")
+    slist.add_argument("--json", action="store_true")
+    sadd = sp.add_parser("add", help="add a schedule")
+    sadd.add_argument("name")
+    sadd.add_argument("--bot")
+    sadd.add_argument("--cron")
+    sadd.add_argument("--at")
+    sadd.add_argument("--prompt")
+    sadd.add_argument("--command", dest="cmd_file", help="commands/<name>.md file to run")
+    sadd.add_argument("--disabled", action="store_true")
+    sremove = sp.add_parser("remove", help="remove a schedule")
+    sremove.add_argument("name")
+    sremove.add_argument("--bot")
+    stoggle = sp.add_parser("toggle", help="enable or disable a schedule")
+    stoggle.add_argument("name")
+    stoggle.add_argument("state", choices=["on", "off", "true", "false", "enable", "disable", "enabled", "disabled"])
+    stoggle.add_argument("--bot")
+    srun = sp.add_parser("run", help="run a schedule now")
+    srun.add_argument("name")
+    srun.add_argument("--bot")
+    shistory = sp.add_parser("history", help="show run history")
+    shistory.add_argument("name", nargs="?")
+    shistory.add_argument("--bot")
+    shistory.add_argument("--json", action="store_true")
     sub.add_parser("acp", help="ACP v1 agent over stdio for editors and other clients").set_defaults(func=cmd_acp)
     p = sub.add_parser("web", help="the interface in a browser window, served to this machine only")
     p.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: any free one)")

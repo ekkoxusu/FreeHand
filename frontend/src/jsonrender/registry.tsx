@@ -63,5 +63,6 @@ export const { registry } = defineRegistry(jsonRenderCatalog, {
   actions: {
     continueConversation: async () => {},
     openUrl: async () => {},
+    createBot: async () => {},
   },
 });

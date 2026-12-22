@@ -891,7 +891,8 @@ class Controller:
             parts.append(image_part(data))
         if self.fresh:
             trusted = self.agent.cfg.get("project_instructions", True) is not False
-            text = session.context_block(self.cwd, project=trusted, mcp_names=self.mcp_names) + text
+            bot = session.info(self.dir).get("bot") or "default"
+            text = session.context_block(self.cwd, project=trusted, mcp_names=self.mcp_names, bot=bot) + text
             self.fresh = False
         elif self.mcp_refresh is not None:
             text = self.mcp_refresh + "\n\n" + text
@@ -1250,7 +1251,9 @@ class Controller:
                 raise ControlError("A context edit took the next message out of the transcript, so the conversation "
                                    "cannot be cut after this reply.")
             items = items[:cut]
-        d = session.create(self.cwd, interactive=True, project=session.project_path(session.info(self.dir)) is not None)
+        d = session.create(self.cwd, interactive=True,
+                           project=session.project_path(session.info(self.dir)) is not None,
+                           bot=session.info(self.dir).get("bot") or "default")
         for name in ("config.json", "prompt.md", "snapshots.json"):
             if (self.dir / name).exists():
                 shutil.copy2(self.dir / name, d / name)

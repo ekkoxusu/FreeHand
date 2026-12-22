@@ -21,7 +21,7 @@ try:
 except ImportError:
     fcntl = None  # type: ignore[assignment]
 
-from freehand import modelmetadata, safepath
+from freehand import bots, modelmetadata, safepath
 from freehand.runtime import auth, imagefiles, providers
 from freehand.runtime.agent import DEFAULT_CONFIG, base_model
 
@@ -597,30 +597,44 @@ def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None
 
 
 def create(cwd: Path | None, *, interactive: bool, overrides: dict[str, Any] | None = None,
-           project: bool = True, worktree: dict[str, Any] | None = None, web: bool = False) -> Path:
+           project: bool = True, worktree: dict[str, Any] | None = None, web: bool = False,
+           bot: str | None = None) -> Path:
     sid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+    bot_id = bot or "default"
+    bot_info = bots.get_bot(bot_id)
+    bot_overrides = bots.session_overrides(bot_info)
+    if bot_overrides:
+        overrides = {**bot_overrides, **(overrides or {})}
     d = sessions_dir() / sid
     d.mkdir(parents=True)
+    bot_workspace = bots.workspace(bot_info)
     if cwd is None:
-        project = False
-        # Outside the session: trashing its conversation must not remove files a branch still works on.
-        cwd = (auth.home() / "workspaces" / sid).resolve()
-        cwd.mkdir(parents=True)
+        if bot is not None:
+            cwd, project = bot_workspace, True
+        else:
+            project = False
+            # Outside the session: trashing its conversation must not remove files a branch still works on.
+            cwd = (auth.home() / "workspaces" / sid).resolve()
+            cwd.mkdir(parents=True)
     prompt = PROMPT.read_text(encoding="utf-8")
     prompt += DISPLAY_NOTE if web else ""
     (d / "prompt.md").write_text(prompt + (INTERACTIVE_NOTE if interactive else ""), encoding="utf-8")
     config = new_config(cwd, interactive=interactive, overrides=overrides)
     config["ui_tool"] = bool(ui_tool_enabled()) if web else False
+    config["bot"] = bot_id
+    config["bot_tools_dir"] = str(bots.tools_dir(bot_id))
     # Decided once, when the session starts: a folder the person has not said they trust keeps its AGENTS.md and
     # project skills out of the context, wherever the session was started from.
     # a worktree of a project (its own branch and folder) is trusted as the project's main folder is
     trusted_in = Path(worktree["project"]) if worktree else cwd
     config.setdefault("project_instructions", trust(trusted_in) is True if project else False)
+    if project and Path(cwd).resolve() == bot_workspace and trust(trusted_in) is None:
+        config["project_instructions"] = True      # the bot's own workspace is Freehand-managed
     if not project:
         config.update(workdir=str(cwd), project_instructions=False)
     (d / "config.json").write_text(json.dumps(config, indent=1) + "\n", encoding="utf-8")
     info = {"id": sid, "cwd": str(cwd), "project": str(cwd) if project else None,
-            "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "interactive": interactive}
+            "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "interactive": interactive, "bot": bot_id}
     if worktree and project:
         info.update(project=str(worktree["project"]), worktree={k: str(worktree.get(k) or "")
                                                                  for k in ("branch", "base")})
@@ -656,6 +670,7 @@ def info(d: Path) -> dict[str, Any]:
     except (FileNotFoundError, ValueError, KeyError, TypeError, IndexError):
         data["asked"], data["has_messages"] = 0.0, False
     data["asked"] = data["asked"] or data["updated"]
+    data.setdefault("bot", "default")
     data["title"] = data.get("title") or first_user_text(d)
     data["path"] = d
     data["meta"] = meta
@@ -732,7 +747,7 @@ def fork(d: Path, items: list[dict[str, Any]] | None = None, messages: list[dict
         items = _transcript_items(d)
     src = info(d)
     new = create(Path(src.get("cwd") or Path.cwd()), interactive=bool(src.get("interactive", True)),
-                 project=project_path(src) is not None)
+                 project=project_path(src) is not None, bot=src.get("bot") or "default")
     for name in ("config.json", "prompt.md", "snapshots.json"):
         if (d / name).exists():
             shutil.copy2(d / name, new / name)
@@ -1036,12 +1051,14 @@ def project_files(cwd: Path) -> list[Path]:
     return found
 
 
-def environment(cwd: Path) -> str:
+def environment(cwd: Path, bot: str | None = None) -> str:
     system = platform.system()
     os_name = f"macOS {platform.mac_ver()[0]}" if system == "Darwin" else f"{system} {platform.release()}"
     shell = Path(os.environ.get("SHELL") or "sh").name
     lines = [f"cwd: {cwd}", f"os: {os_name} ({platform.machine()})", f"shell: {shell} (commands run in bash -lc)",
              f"date: {time.strftime('%Y-%m-%d')}"]
+    if bot:
+        lines.insert(1, f"bot: {bot}")
     root = git_root(cwd)
     if root:
         lines.append(f"git repository: {root}")
@@ -1076,9 +1093,12 @@ def front_matter(text: str) -> dict[str, str]:
     return out
 
 
-def skill_dirs(cwd: Path, project: bool = True) -> list[Path]:
-    """Where skills are looked for: the person's own, then (in a folder they trust) the repository's and cwd's."""
+def skill_dirs(cwd: Path, project: bool = True, bot: str | None = None) -> list[Path]:
+    """Where skills are looked for: the person's own, the bot's, then (in a folder they trust) the repository's and
+    cwd's."""
     dirs = [auth.home() / "skills"]
+    if bot:
+        dirs.append(bots.bot_dir(bot) / "skills")
     if project:
         cwd = cwd.resolve()
         for base in dict.fromkeys([git_root(cwd) or cwd, cwd]):
@@ -1086,11 +1106,11 @@ def skill_dirs(cwd: Path, project: bool = True) -> list[Path]:
     return dirs
 
 
-def skills(cwd: Path, project: bool = True) -> list[dict[str, str]]:
+def skills(cwd: Path, project: bool = True, bot: str | None = None) -> list[dict[str, str]]:
     """Skills as the Agent Skills format has them: a directory with a SKILL.md that opens with a name and a
-    description. One entry per name; a later directory (the project's) replaces an earlier one (the person's)."""
+    description. One entry per name; a later directory (the bot's, then the project's) replaces an earlier one."""
     found: dict[str, dict[str, str]] = {}
-    for root in skill_dirs(cwd, project):
+    for root in skill_dirs(cwd, project, bot):
         for f in sorted(root.glob("*/SKILL.md")) if root.is_dir() else []:
             try:
                 meta = front_matter(f.read_text(encoding="utf-8", errors="replace")[:8000])
@@ -1108,27 +1128,53 @@ def _model_invocation(value: str | None) -> bool:
     return (value or "").strip().lower() not in ("true", "yes", "1")
 
 
+def _limited(path: Path, max_chars: int) -> str:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if len(text) > max_chars:
+        text = text[:max_chars] + f"\n…[truncated; full file: {path}]"
+    return text.strip()
+
+
 def context_block(cwd: Path, max_chars: int = 40000, project: bool = True,
-                  mcp_names: list[str] | None = None) -> str:
+                  mcp_names: list[str] | None = None, bot: str | None = None) -> str:
     """Environment and instructions, sent once at the start of a session as part of the first message: the person's
-    own AGENTS.md, the project's, where the skills are, and which MCP servers there are. *project* is False in a
-    folder the person does not trust, whose AGENTS.md and skills are then left out.
+    own AGENTS.md (and the bot's SOUL.md), the project's, memory, where the skills are, and which MCP servers there
+    are. *project* is False in a folder the person does not trust, whose AGENTS.md and skills are then left out.
     Nothing is added for what is not there, so a session without these files starts as it always did."""
-    parts = [f"<environment>\n{environment(cwd)}\n</environment>"]
+    bot_info = bots.get_bot(bot) if bot else None
+    parts = [f"<environment>\n{environment(cwd, bot)}\n</environment>"]
     mine = user_file()
-    for f, tag in ([(mine, "user_instructions")] if mine else []) + [
-            (f, "project_instructions") for f in (project_files(cwd) if project else [])]:
-        text = f.read_text(encoding="utf-8", errors="replace")
-        if len(text) > max_chars:
-            text = text[:max_chars] + f"\n…[truncated; full file: {f}]"
-        parts.append(f'<{tag} path="{f}">\n{text.strip()}\n</{tag}>')
-    listed = [s for s in skills(cwd, project) if s["model_invocation"]]
+    if bot_info:
+        sources = [(mine, _limited(mine, max_chars))] if mine else []
+        soul = bots.soul_path(bot_info["id"])
+        if soul.is_file():
+            sources.append((soul, _limited(soul, max_chars)))
+        if sources:
+            text = "\n\n".join(body for _, body in sources)
+            if len(text) > max_chars:
+                text = text[:max_chars] + "\n…[truncated]"
+            paths = ", ".join(str(path) for path, _ in sources)
+            parts.append(f'<user_instructions path="{paths}">\n{text}\n</user_instructions>')
+    elif mine:
+        parts.append(f'<user_instructions path="{mine}">\n{_limited(mine, max_chars)}\n</user_instructions>')
+    for f in (project_files(cwd) if project else []):
+        parts.append(f'<project_instructions path="{f}">\n{_limited(f, max_chars)}\n</project_instructions>')
+    if bot_info:
+        memory = bots.memory_block(bot_info["id"], max_chars)
+        if memory:
+            parts.append(f"<memory>\n{memory}\n</memory>")
+    listed = [s for s in skills(cwd, project, bot=bot_info["id"] if bot_info else None) if s["model_invocation"]]
     if listed:
         rows = "\n".join(f"- {s['name']}: {s['description']} ({s['path']})" for s in listed)
         parts.append("<skills>\nInstructions the person keeps for particular kinds of task, one file each. Read a "
                      f"file when your task matches its description.\n{rows}\n</skills>")
     from freehand import mcp
-    names = list(mcp.servers(load_settings())) if mcp_names is None else mcp_names
+    if mcp_names is not None:
+        names = list(mcp_names)
+    elif bot_info:
+        names = bots.effective_mcp_names(bot_info, list(mcp.servers(load_settings())))
+    else:
+        names = list(mcp.servers(load_settings()))
     if names:
         parts.append(mcp.note(names, own_command() + " mcp"))
     return "<context>\n" + "\n".join(parts) + "\n</context>\n\n"

@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterator
 
-from freehand import attachments, session
+from freehand import attachments, bots, session
 from freehand.control import ControlError, Controller
 
 PROTOCOL_VERSION = "1.0"
@@ -77,7 +77,7 @@ def _user_content(message: dict[str, Any]) -> tuple[str, list[tuple[str, bytes]]
     return "\n".join(t for t in texts if t.strip()).strip(), images
 
 
-def _controller_for_thread(hub: Any, thread_id: str) -> Controller:
+def _controller_for_thread(hub: Any, thread_id: str, bot: str | None = None) -> Controller:
     """The session a thread id names, or a fresh web chat session the first time a thread is used."""
     if thread_id and "/" not in thread_id and thread_id not in (".", ".."):
         d = session.sessions_dir() / thread_id
@@ -90,7 +90,9 @@ def _controller_for_thread(hub: Any, thread_id: str) -> Controller:
         c = hub.controller(mapped)
         hub.wire_controller(c)
         return c
-    d = session.create(hub.cwd, interactive=True, web=True)
+    bot_id = bot or "default"
+    bot_info = bots.get_bot(bot_id)
+    d = session.create(bots.workspace(bot_info), interactive=True, web=True, bot=bot_id)
     with hub.lock:
         c = Controller(d, Path(session.info(d)["cwd"]))
         hub.controllers[d.name] = c
@@ -105,7 +107,7 @@ def stream_events(hub: Any, body: dict[str, Any]) -> Iterator[dict[str, Any] | N
     run_id = str(body.get("runId") or "") or uuid.uuid4().hex
     yield _ev("RUN_STARTED", threadId=thread_id, runId=run_id, protocolVersion=PROTOCOL_VERSION)
     try:
-        c = _controller_for_thread(hub, thread_id)
+        c = _controller_for_thread(hub, thread_id, str(body.get("bot") or "default"))
     except Exception as exc:  # noqa: BLE001
         yield _ev("RUN_ERROR", message=f"Could not open the session: {exc}", code="session_error")
         return

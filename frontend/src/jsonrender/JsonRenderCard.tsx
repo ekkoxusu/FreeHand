@@ -1,11 +1,12 @@
-import { Component, useMemo, useRef, type ErrorInfo, type ReactNode } from "react";
+import { Component, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 import { ActionProvider, Renderer, StateProvider, ValidationProvider, VisibilityProvider } from "@json-render/react";
 import type { Spec } from "@json-render/core";
 import { registry } from "./registry";
 import { useI18n } from "../i18n";
+import { apiPost, errorText } from "../api";
 
 export interface CardActionEvent {
-  type: "continue_conversation" | "open_url";
+  type: "continue_conversation" | "open_url" | "bot_created";
   params?: Record<string, unknown>;
 }
 
@@ -91,6 +92,7 @@ export function JsonRenderCard({
   onAction: (event: CardActionEvent) => void;
 }) {
   const { t } = useI18n();
+  const [botStatus, setBotStatus] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const onActionRef = useRef(onAction);
   onActionRef.current = onAction;
   const handlers = useMemo(
@@ -102,8 +104,32 @@ export function JsonRenderCard({
       openUrl: async (params: Record<string, unknown>) => {
         if (isSafeHttpUrl(params?.url)) onActionRef.current({ type: "open_url", params: { url: params.url } });
       },
+      createBot: async (params: Record<string, unknown>) => {
+        const text = (key: string) => (typeof params?.[key] === "string" ? (params[key] as string).trim() : "");
+        const payload: Record<string, string> = { id: text("id") };
+        for (const key of ["name", "description", "model", "provider", "workspace", "soul"]) {
+          const value = text(key);
+          if (value) payload[key] = value;
+        }
+        try {
+          const res = await apiPost("/api/bots", payload);
+          const bot = res?.bot || {};
+          const id = String(bot.id || payload.id);
+          const name = String(bot.name || payload.name || "");
+          const description = String(bot.description || payload.description || "");
+          setBotStatus({ kind: "ok", text: t("Created bot {id}", { id }) });
+          onActionRef.current({ type: "bot_created", params: { id } });
+          const label = [name, description].filter(Boolean).join("/");
+          onActionRef.current({
+            type: "continue_conversation",
+            params: { message: `已创建 bot \`${id}\`：${label || id}` },
+          });
+        } catch (e) {
+          setBotStatus({ kind: "error", text: errorText(e) });
+        }
+      },
     }),
-    [],
+    [t],
   );
   const raw = sourceText(spec);
   if (!isValidSpec(spec)) {
@@ -121,6 +147,15 @@ export function JsonRenderCard({
   return (
     <div className="jsonrender-card" data-jsonrender-card="1" data-openui-card="1">
       {title ? <div className="jsonrender-card-title">{title}</div> : null}
+      {botStatus ? (
+        <div
+          className={`card-action-status ${botStatus.kind}`}
+          data-card-action-status={botStatus.kind}
+          role={botStatus.kind === "error" ? "alert" : "status"}
+        >
+          {botStatus.text}
+        </div>
+      ) : null}
       <CardBoundary
         fallback={
           <CardFallback title={title} message={t("UI card failed to render; showing the source instead")} source={raw} />

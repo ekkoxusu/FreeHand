@@ -4,9 +4,10 @@ import { Sidebar } from "./components/Sidebar";
 import { Chat } from "./components/Chat";
 import { SettingsPanel } from "./components/Settings";
 import { WorkbenchPanel } from "./components/Workbench";
+import { BotPanel } from "./components/BotPanel";
 import { I18nProvider, useI18n } from "./i18n";
 
-type View = "chat" | "settings" | "workbench";
+type View = "chat" | "settings" | "workbench" | "bot";
 
 function resolveTheme(theme: string): "dark" | "light" {
   if (theme === "light") return "light";
@@ -76,10 +77,19 @@ function AppInner() {
     },
   );
   const [view, setView] = useState<View>(() => (window.location.hash === "#settings" ? "settings" : "chat"));
+  const [activeBot, setActiveBotState] = useState<string>(
+    () => localStorage.getItem("freehand.bot") || "default",
+  );
+  const [botView, setBotView] = useState<{ botId: string; tab: string } | null>(null);
   const [error, setError] = useState("");
   const [settingsValues, setSettingsValues] = useState<any>({});
   const [theme, setTheme] = useState<string>("dark");
   const [pendingWorkbenchFile, setPendingWorkbenchFile] = useState<{ sessionId: string; path: string } | null>(null);
+
+  const setActiveBot = useCallback((id: string) => {
+    setActiveBotState(id);
+    localStorage.setItem("freehand.bot", id);
+  }, []);
 
   const setActiveId = useCallback((id: string | null) => {
     setActiveIdState(id);
@@ -119,6 +129,11 @@ function AppInner() {
       // keep current appearance when settings cannot be read
     }
   }, []);
+
+  useEffect(() => {
+    const bots = Array.isArray(overview?.bots) ? overview.bots : [];
+    if (bots.length && !bots.some((b: any) => b.id === activeBot)) setActiveBot("default");
+  }, [overview, activeBot, setActiveBot]);
 
   useEffect(() => {
     if (!hasToken) return;
@@ -177,8 +192,10 @@ function AppInner() {
     setView("chat");
   };
 
-  const firstSessionId = (data: any): string | null => {
+  const firstSessionId = (data: any, botId: string): string | null => {
     if (!data) return null;
+    const bot = Array.isArray(data.bots) ? data.bots.find((b: any) => b.id === botId) : null;
+    if (bot && Array.isArray(bot.sessions) && bot.sessions.length) return bot.sessions[0].id;
     if (Array.isArray(data.pinned) && data.pinned[0]?.id) return data.pinned[0].id;
     for (const p of data.projects || []) {
       if (Array.isArray(p.sessions) && p.sessions.length) return p.sessions[0].id;
@@ -186,26 +203,56 @@ function AppInner() {
     return data.no_project?.sessions?.[0]?.id || null;
   };
 
+  const selectBot = useCallback(
+    (id: string) => {
+      setActiveBot(id);
+      const bot = Array.isArray(overview?.bots) ? overview.bots.find((b: any) => b.id === id) : null;
+      const sessions = Array.isArray(bot?.sessions) ? bot.sessions : [];
+      const current = sessions.find((s: any) => s.id === activeId);
+      setActiveId(current ? activeId : sessions[0]?.id || null);
+      setView("chat");
+    },
+    [activeBot, activeId, overview, setActiveBot, setActiveId],
+  );
+
+  const openBot = useCallback(
+    (botId: string, tab: string) => {
+      setActiveBot(botId);
+      setBotView({ botId, tab });
+      setView("bot");
+    },
+    [setActiveBot],
+  );
+
+  const handleBotCreated = useCallback(
+    async (id: string) => {
+      setActiveBot(id);
+      await refreshOverview();
+      setView("chat");
+    },
+    [refreshOverview, setActiveBot],
+  );
+
   const handleSessionDeleted = useCallback(async () => {
     try {
       const data = await apiGet("/api/state?projects=100&all_no_project=1");
       setOverview(data);
-      setActiveId(firstSessionId(data));
+      setActiveId(firstSessionId(data, activeBot));
       setView("chat");
     } catch {
       setActiveId(null);
       setView("chat");
     }
-  }, [setActiveId]);
+  }, [activeBot, setActiveId]);
 
   const createSession = useCallback(
     async (cwd?: string | null, worktree?: any) => {
       setError("");
       const makeBody = () => {
-        if (worktree) return { cwd, worktree };
-        if (cwd === null) return { no_project: true };
-        if (cwd) return { cwd };
-        return {};
+        if (worktree) return { cwd, worktree, bot: activeBot };
+        if (cwd === null) return { no_project: true, bot: activeBot };
+        if (cwd) return { cwd, bot: activeBot };
+        return { bot: activeBot };
       };
       try {
         let res;
@@ -234,40 +281,13 @@ function AppInner() {
         setError(errorText(e));
       }
     },
-    [lang, refreshOverview, setActiveId],
+    [activeBot, lang, refreshOverview, setActiveId],
   );
 
   const createSessionRef = useRef(createSession);
   useEffect(() => {
     createSessionRef.current = createSession;
   }, [createSession]);
-
-  const addProject = useCallback(
-    async (path?: string) => {
-      const label = path ?? window.prompt(t("Add a project"), localStorage.getItem("freehand.cwd") || "");
-      if (!label || !label.trim()) return;
-      try {
-        const res = await apiPost("/api/projects", { path: label.trim() });
-        localStorage.setItem("freehand.cwd", res.path);
-        await refreshOverview();
-      } catch (e) {
-        setError(errorText(e));
-      }
-    },
-    [refreshOverview, t],
-  );
-
-  const hideProject = useCallback(
-    async (path: string) => {
-      try {
-        await apiPost("/api/projects", { path, remove: true });
-        await refreshOverview();
-      } catch (e) {
-        setError(errorText(e));
-      }
-    },
-    [refreshOverview],
-  );
 
   const handleThemeChange = useCallback((next: string) => {
     setTheme(next);
@@ -276,22 +296,19 @@ function AppInner() {
 
   if (!hasToken) return <TokenGate />;
 
-  const firstProject = (() => {
-    const projects = Array.isArray(overview?.projects) ? overview.projects : [];
-    return projects.find((p: any) => p.path && !p.missing)?.path || undefined;
-  })();
-
   return (
     <div className="app-shell">
       <Sidebar
         overview={overview}
         activeId={activeId}
+        activeBot={activeBot}
         onSelect={selectSession}
+        onSelectBot={selectBot}
         onNew={(cwd) => void createSession(cwd)}
         onRefresh={() => void refreshOverview()}
         onOpenSettings={() => setView("settings")}
-        onAddProject={(path) => void addProject(path)}
-        onHideProject={(path) => void hideProject(path)}
+        onOpenBot={openBot}
+        onBotCreated={(id) => void handleBotCreated(id)}
         onRename={async (id, title) => {
           try {
             await apiPost(`/api/sessions/${encodeURIComponent(id)}/title`, { title });
@@ -362,7 +379,19 @@ function AppInner() {
             {t("Settings")}
           </button>
         </div>
-        {view === "settings" ? (
+        {view === "bot" && botView ? (
+          <BotPanel
+            botId={botView.botId}
+            initialTab={botView.tab}
+            onClose={() => setView("chat")}
+            onChanged={() => void refreshOverview()}
+            onDeleted={(id) => {
+              void refreshOverview();
+              if (id === activeBot) selectBot("default");
+              setView("chat");
+            }}
+          />
+        ) : view === "settings" ? (
           <SettingsPanel
             onClose={() => setView(activeId ? "chat" : "chat")}
             onThemeChange={handleThemeChange}
@@ -389,6 +418,7 @@ function AppInner() {
           <Chat
             sessionId={activeId}
             onSessionMetaChanged={() => void refreshOverview()}
+            onBotsChanged={() => void refreshOverview()}
             onTitleChanged={() => void refreshOverview()}
             onSessionDeleted={() => void handleSessionDeleted()}
             onOpenSettings={() => setView("settings")}
@@ -403,7 +433,7 @@ function AppInner() {
               </div>
               <h1>{t("Give the model a freehand.")}</h1>
               <p>{t("Your model. Your files. Room to get things done.")}</p>
-              <button className="primary" onClick={() => void createSession(firstProject ?? undefined)}>
+              <button className="primary" onClick={() => void createSession(undefined)}>
                 {t("Start a new conversation")}
               </button>
             </div>

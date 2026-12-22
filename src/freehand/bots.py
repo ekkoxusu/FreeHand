@@ -1,0 +1,413 @@
+"""Built-in bots: files under $FREEHAND_HOME/bots/<id>/, context additions, memory and MCP whitelist."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from freehand.runtime import auth
+
+ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+MEMORY_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.md$")
+BOT_SUBDIRS = ("memory", "skills", "commands", "schedules", "tools", "workspace")
+SOUL_TEMPLATE = """# {name}
+
+You are {name} (bot id: `{id}`).
+{description}
+
+## Memory
+
+- Keep durable facts, preferences and decisions in `MEMORY.md`; keep longer topic notes in `memory/<topic>.md`.
+- Write when you learn something lasting, or after a scheduled run worth remembering. Never store secrets.
+- Use the `bots` MCP tools: `memory_write(file, content, mode)` and `memory_search(query)`.
+
+## Tools
+
+- The built-in `bots` MCP server is always available:
+  `freehand mcp tools bots` lists its tools, `freehand mcp call bots <tool> '<JSON>'` calls one.
+- Talk to other bots with `send_message`, `inbox`, `read_thread`, `reply` and `call_bot`.
+- Manage your own scheduled tasks with `schedule_list`, `schedule_add`, `schedule_remove`, `schedule_toggle`
+  and `schedule_run_now` (times are in Asia/Shanghai, UTC+8).
+- Your `tools/` directory is on PATH; skills live in `skills/`, commands in `commands/`.
+"""
+
+
+class BotError(ValueError):
+    """A bot operation the person has to know about; the message is for them."""
+
+
+def bots_dir() -> Path:
+    return auth.home() / "bots"
+
+
+def bot_dir(bot_id: str) -> Path:
+    return bots_dir() / bot_id
+
+
+def valid_id(bot_id: Any) -> bool:
+    return isinstance(bot_id, str) and bool(ID_PATTERN.fullmatch(bot_id))
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _write_json(path: Path, data: dict[str, Any]) -> None:
+    _atomic_write(path, json.dumps(data, indent=1, ensure_ascii=False) + "\n")
+
+
+def _global_mcp_names() -> list[str]:
+    from freehand import session
+    try:
+        settings = session.load_settings()
+    except Exception:  # noqa: BLE001
+        return []
+    raw = settings.get("mcp_servers")
+    if not isinstance(raw, dict):
+        return []
+    return [str(name) for name, spec in raw.items()
+            if isinstance(spec, dict) and (spec.get("command") or spec.get("url"))]
+
+
+def ensure_default() -> dict[str, Any]:
+    """Create the default bot once; migrate global MCP server names into its whitelist."""
+    d = bot_dir("default")
+    if (d / "bot.json").is_file():
+        return get_bot("default")
+    names = _global_mcp_names()
+    data: dict[str, Any] = {"name": "default", "description": "Default Freehand bot", "mcp_servers": names,
+                            "enabled": True}
+    return _init_bot("default", data, soul=None)
+
+
+def _init_bot(bot_id: str, data: dict[str, Any], soul: str | None) -> dict[str, Any]:
+    d = bot_dir(bot_id)
+    for sub in BOT_SUBDIRS:
+        (d / sub).mkdir(parents=True, exist_ok=True)
+    _write_json(d / "bot.json", data)
+    if soul is None:
+        soul = SOUL_TEMPLATE.format(name=data.get("name") or bot_id, id=bot_id,
+                                    description=data.get("description") or "")
+    (d / "SOUL.md").write_text(soul, encoding="utf-8")
+    if not (d / "MEMORY.md").exists():
+        (d / "MEMORY.md").write_text("", encoding="utf-8")
+    return _bot_info(bot_id, data)
+
+
+def _bot_info(bot_id: str, data: dict[str, Any]) -> dict[str, Any]:
+    info = dict(data)
+    info["id"] = bot_id
+    info.setdefault("name", bot_id)
+    info.setdefault("description", "")
+    info["enabled"] = info.get("enabled", True) is not False
+    info["path"] = str(bot_dir(bot_id))
+    return info
+
+
+def _read(bot_id: str) -> dict[str, Any] | None:
+    path = bot_dir(bot_id) / "bot.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return data
+
+
+def get_bot(bot_id: str) -> dict[str, Any]:
+    if not valid_id(bot_id):
+        raise BotError(f"Invalid bot id {bot_id!r}: use lowercase letters, digits and hyphens, up to 32 characters.")
+    if bot_id == "default" and not (bot_dir("default") / "bot.json").is_file():
+        ensure_default()
+    data = _read(bot_id)
+    if data is None:
+        raise BotError(f"No bot is called {bot_id!r}.")
+    return _bot_info(bot_id, data)
+
+
+def find_bot(bot_id: str) -> dict[str, Any] | None:
+    if not valid_id(bot_id):
+        return None
+    if bot_id == "default" and not (bot_dir("default") / "bot.json").is_file():
+        ensure_default()
+    data = _read(bot_id)
+    return _bot_info(bot_id, data) if data is not None else None
+
+
+def list_bots() -> list[dict[str, Any]]:
+    ensure_default()
+    root = bots_dir()
+    found = []
+    for d in sorted(root.iterdir(), key=lambda p: (p.name != "default", p.name)):
+        if d.is_dir() and not d.is_symlink() and valid_id(d.name):
+            data = _read(d.name)
+            if data is not None:
+                found.append(_bot_info(d.name, data))
+    return found
+
+
+def _check_workspace(value: Any) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        raise BotError("A bot workspace must be an absolute path (or start with ~).")
+    if not path.is_dir():
+        raise BotError(f"Bot workspace {path} does not exist or is not a folder.")
+    return str(path)
+
+
+def create_bot(bot_id: str, *, name: str | None = None, description: str | None = None,
+               model: str | None = None, provider: str | None = None, workspace: str | None = None,
+               soul: str | None = None, mcp_servers: list[str] | None = None) -> dict[str, Any]:
+    if not valid_id(bot_id):
+        raise BotError(f"Invalid bot id {bot_id!r}: use lowercase letters, digits and hyphens, up to 32 characters.")
+    if bot_id == "default" and not (bot_dir("default") / "bot.json").is_file():
+        ensure_default()
+    if (bot_dir(bot_id) / "bot.json").is_file():
+        raise BotError(f"A bot called {bot_id!r} already exists.")
+    data: dict[str, Any] = {"name": (name or bot_id).strip() or bot_id,
+                            "description": (description or "").strip(), "enabled": True}
+    if model and str(model).strip():
+        data["model"] = str(model).strip()
+    if provider and str(provider).strip():
+        data["provider"] = str(provider).strip()
+    if workspace and str(workspace).strip():
+        data["workspace"] = _check_workspace(workspace)
+    if mcp_servers is not None:
+        data["mcp_servers"] = [str(n) for n in mcp_servers]
+    return _init_bot(bot_id, data, soul=soul)
+
+
+def update_bot(bot_id: str, fields: dict[str, Any]) -> dict[str, Any]:
+    if not valid_id(bot_id):
+        raise BotError(f"Invalid bot id {bot_id!r}.")
+    data = _read(bot_id)
+    if data is None:
+        raise BotError(f"No bot is called {bot_id!r}.")
+    for key in ("name", "description"):
+        if key in fields and fields[key] is not None:
+            data[key] = str(fields[key]).strip()
+    for key in ("model", "provider"):
+        if key in fields:
+            value = str(fields[key] or "").strip()
+            if value:
+                data[key] = value
+            else:
+                data.pop(key, None)
+    if "workspace" in fields:
+        value = str(fields["workspace"] or "").strip()
+        if value:
+            data["workspace"] = _check_workspace(value)
+        else:
+            data.pop("workspace", None)
+    if "enabled" in fields:
+        data["enabled"] = bool(fields["enabled"])
+    if "mcp_servers" in fields:
+        names = fields["mcp_servers"] if isinstance(fields["mcp_servers"], list) else []
+        data["mcp_servers"] = [str(n) for n in names if isinstance(n, str) and n]
+    _write_json(bot_dir(bot_id) / "bot.json", data)
+    return _bot_info(bot_id, data)
+
+
+def delete_bot(bot_id: str) -> None:
+    if not valid_id(bot_id):
+        raise BotError(f"Invalid bot id {bot_id!r}.")
+    if bot_id == "default":
+        raise BotError("The default bot cannot be deleted.")
+    if not (bot_dir(bot_id) / "bot.json").is_file():
+        raise BotError(f"No bot is called {bot_id!r}.")
+    import shutil
+    target = auth.home() / "trash" / f"bot-{bot_id}-{int(time.time())}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(bot_dir(bot_id)), str(target))
+
+
+def workspace(bot: dict[str, Any]) -> Path:
+    """The bot's working directory: its configured workspace (must exist) or bots/<id>/workspace."""
+    raw = str(bot.get("workspace") or "").strip()
+    if raw:
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            raise BotError(f"Bot {bot['id']}: workspace must be an absolute path.")
+        if not path.is_dir():
+            raise BotError(f"Bot {bot['id']}: workspace {path} does not exist or is not a folder.")
+        return path.resolve()
+    path = bot_dir(bot["id"]) / "workspace"
+    path.mkdir(parents=True, exist_ok=True)
+    return path.resolve()
+
+
+def soul_path(bot_id: str) -> Path:
+    return bot_dir(bot_id) / "SOUL.md"
+
+
+def soul_text(bot_id: str) -> str:
+    try:
+        return soul_path(bot_id).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def write_soul(bot_id: str, text: str) -> None:
+    get_bot(bot_id)
+    _atomic_write(soul_path(bot_id), str(text))
+
+
+def memory_block(bot_id: str, max_chars: int = 40000) -> str:
+    d = bot_dir(bot_id)
+    main = d / "MEMORY.md"
+    try:
+        text = main.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = ""
+    files = sorted(p.name for p in (d / "memory").glob("*.md") if p.is_file()) if (d / "memory").is_dir() else []
+    if not text.strip() and not files:
+        return ""
+    if len(text) > max_chars:
+        text = text[:max_chars] + f"\n…[truncated; full file: {main}]"
+    parts = [text.strip()] if text.strip() else []
+    if files:
+        parts.append("Memory files:\n" + "\n".join(f"- {name}" for name in files))
+    return "\n\n".join(parts)
+
+
+def memory_file(bot_id: str, name: str) -> Path:
+    """Resolve MEMORY.md or memory/<file>.md inside the bot's folder only."""
+    get_bot(bot_id)
+    raw = str(name or "").strip()
+    if raw in ("MEMORY.md", "memory/MEMORY.md"):
+        return bot_dir(bot_id) / "MEMORY.md"
+    prefix = "memory/"
+    if raw.startswith(prefix):
+        raw = raw[len(prefix):]
+    if not MEMORY_FILE.fullmatch(raw):
+        raise BotError("Memory files are MEMORY.md or memory/<name>.md with letters, digits, `_`, `.` and `-`.")
+    return bot_dir(bot_id) / "memory" / raw
+
+
+def read_memory_file(bot_id: str, name: str) -> str:
+    path = memory_file(bot_id, name)
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def memory_write(bot_id: str, file: str, content: str, mode: str = "append") -> dict[str, Any]:
+    get_bot(bot_id)
+    if mode not in ("append", "replace"):
+        raise BotError("mode must be append or replace.")
+    path = memory_file(bot_id, file)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if mode == "append" and path.exists():
+        old = path.read_text(encoding="utf-8", errors="replace")
+        new = old + ("" if not old or old.endswith("\n") else "\n") + str(content)
+    else:
+        new = str(content)
+    _atomic_write(path, new)
+    rel = "MEMORY.md" if path == bot_dir(bot_id) / "MEMORY.md" else f"memory/{path.name}"
+    return {"file": rel, "chars": len(new), "mode": mode}
+
+
+def memory_search(bot_id: str, query: str, limit: int = 50) -> list[dict[str, Any]]:
+    get_bot(bot_id)
+    needle = str(query or "").strip().lower()
+    if not needle:
+        raise BotError("query must not be empty.")
+    d = bot_dir(bot_id)
+    files = [d / "MEMORY.md"] + sorted((d / "memory").glob("*.md"))
+    found: list[dict[str, Any]] = []
+    for path in files:
+        if not path.is_file():
+            continue
+        rel = "MEMORY.md" if path.name == "MEMORY.md" and path.parent == d else f"memory/{path.name}"
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for n, line in enumerate(lines, 1):
+            if needle in line.lower():
+                found.append({"file": rel, "line": n, "text": line.strip()[:500]})
+                if len(found) >= limit:
+                    return found
+    return found
+
+
+def memory_files(bot_id: str) -> list[dict[str, str]]:
+    d = bot_dir(bot_id)
+    rows = [{"name": "MEMORY.md", "content": read_memory_file(bot_id, "MEMORY.md")}]
+    folder = d / "memory"
+    if folder.is_dir():
+        for path in sorted(folder.glob("*.md")):
+            if path.is_file():
+                rows.append({"name": f"memory/{path.name}",
+                             "content": path.read_text(encoding="utf-8", errors="replace")})
+    return rows
+
+
+def skills(bot_id: str) -> list[str]:
+    root = bot_dir(bot_id) / "skills"
+    return sorted(p.parent.name for p in root.glob("*/SKILL.md")) if root.is_dir() else []
+
+
+def commands(bot_id: str) -> list[dict[str, str]]:
+    root = bot_dir(bot_id) / "commands"
+    if not root.is_dir():
+        return []
+    rows = []
+    for path in sorted(root.glob("*.md")):
+        if path.is_file():
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            rows.append({"name": path.stem, "content": text})
+    return rows
+
+
+def read_command(bot_id: str, name: str) -> str | None:
+    raw = str(name or "").strip()
+    if raw.endswith(".md"):
+        raw = raw[:-3]
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", raw):
+        return None
+    path = bot_dir(bot_id) / "commands" / f"{raw}.md"
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def effective_mcp_names(bot: dict[str, Any], global_names: list[str] | None = None) -> list[str]:
+    """The built-in bots server plus the bot's whitelisted global servers (undeclared = none)."""
+    if global_names is None:
+        global_names = _global_mcp_names()
+    declared = bot.get("mcp_servers")
+    allowed = [n for n in global_names if isinstance(declared, list) and n in declared]
+    return ["bots", *allowed]
+
+
+def session_overrides(bot: dict[str, Any]) -> dict[str, str]:
+    return {k: str(bot[k]) for k in ("provider", "model") if bot.get(k)}
+
+
+def tools_dir(bot_id: str) -> Path:
+    path = bot_dir(bot_id) / "tools"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def bot_skills_dir(bot_id: str) -> Path:
+    path = bot_dir(bot_id) / "skills"
+    path.mkdir(parents=True, exist_ok=True)
+    return path

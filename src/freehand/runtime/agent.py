@@ -1662,6 +1662,10 @@ class Agent:
         outfile = self.out_path(k)
         env = _shellenv.filter_env(dict(os.environ), self.cfg.get("shell_environment_policy"))
         env["FREEHAND_SESSION"] = str(self.h)
+        if self.cfg.get("bot"):
+            env["FREEHAND_BOT_ID"] = str(self.cfg["bot"])
+        if self.cfg.get("bot_tools_dir"):
+            env["PATH"] = str(self.cfg["bot_tools_dir"]) + os.pathsep + env.get("PATH", "")
         if self.pre_bash_hook:
             blocked = self.pre_bash_hook(cmd)
             if blocked:

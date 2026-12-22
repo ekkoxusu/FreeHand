@@ -54,6 +54,18 @@ export const actionDefinitions = {
     params: z.object({ url: z.string() }),
     description: "Open an http/https URL in a new browser tab",
   },
+  createBot: {
+    params: z.object({
+      id: z.string(),
+      name: z.string().optional(),
+      description: z.string().optional(),
+      model: z.string().optional(),
+      provider: z.string().optional(),
+      workspace: z.string().optional(),
+      soul: z.string().optional(),
+    }),
+    description: "Create a new bot from a form card when the user clicks submit (id is a lowercase slug; other fields are optional). On success the card shows the result and continues the conversation",
+  },
 };
 
 const STATE_ACTIONS = new Set(["setState", "pushState", "removeState", "validateForm"]);
@@ -86,7 +98,7 @@ function promptTemplate(ctx: PromptContext): string {
   for (const builtIn of schema.builtInActions || []) {
     if (STATE_ACTIONS.has(builtIn.name)) lines.push(`- ${builtIn.name} (built-in) — ${builtIn.description}`);
   }
-  lines.push("- continueConversation sends the message as the next user message; openUrl only accepts http/https URLs.");
+  lines.push("- continueConversation sends the message as the next user message; openUrl only accepts http/https URLs; createBot only creates a bot when the user clicks the card's submit button.");
   lines.push("", "Components:");
   for (const [name, component] of Object.entries(ctx.catalog.components)) {
     const accepts = component.slots?.includes("default") ? " [accepts children]" : "";

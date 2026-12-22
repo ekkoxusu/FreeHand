@@ -3128,3 +3128,240 @@ html[data-theme="light"] .jsonrender-card {
   max-width: min(520px, 100%);
   max-height: 360px;
 }
+
+
+/* Bots sidebar, settings panel and card action status */
+.bot-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.bot-row:hover {
+  background: var(--bg-elev);
+}
+.bot-row.active {
+  background: var(--bg-elev);
+  border-color: var(--border);
+  font-weight: 600;
+}
+.bot-row-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-row-id {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.bot-unread {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+.bot-nav {
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+.bot-nav-title {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.bot-nav-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bot-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 14px 18px;
+  gap: 10px;
+  overflow: auto;
+}
+.bot-panel-title {
+  font-size: 15px;
+}
+.bot-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 6px;
+}
+.bot-tab {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.bot-tab.active {
+  background: var(--bg-elev);
+  border-color: var(--border);
+  color: var(--text);
+  font-weight: 600;
+}
+.bot-panel-body form,
+.bot-panel-body .bot-skills,
+.bot-panel-body .bot-schedules,
+.bot-panel-body .bot-inbox {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 760px;
+}
+.bot-panel-body label,
+.bot-create-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.bot-panel-body input,
+.bot-panel-body textarea,
+.bot-create-form input,
+.bot-create-form textarea {
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.bot-form-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.bot-form-actions,
+.schedule-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.checkbox-row {
+  flex-direction: row !important;
+  align-items: center;
+  gap: 8px !important;
+}
+.bot-panel-error,
+.bot-form-error {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #d9534f;
+  color: #d9534f;
+}
+.bot-panel-notice {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.schedule-row,
+.schedule-run,
+.skill-row,
+.inbox-message {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elev);
+}
+.schedule-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.memory-file-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.memory-file {
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+.memory-file.active {
+  background: var(--bg-elev);
+  font-weight: 600;
+}
+.inbox-thread {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.inbox-thread.active {
+  background: var(--bg-elev);
+}
+.inbox-subject {
+  flex: 1;
+}
+.inbox-thread-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.inbox-message-head {
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-bottom: 4px;
+}
+.inbox-message-subject {
+  font-weight: 600;
+}
+.inbox-message-body {
+  white-space: pre-wrap;
+}
+.card-action-status {
+  margin-bottom: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.card-action-status.ok {
+  border: 1px solid #2e7d32;
+  color: #2e7d32;
+}
+.card-action-status.error {
+  border: 1px solid #d9534f;
+  color: #d9534f;
+}
+.bot-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}

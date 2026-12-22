@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
-import { apiGet } from "../api";
+import { apiGet, apiPost, errorText } from "../api";
 import { useI18n } from "../i18n";
+import { Modal } from "./Modal";
 
 interface Props {
   overview: any;
   activeId: string | null;
+  activeBot: string;
   onSelect: (id: string) => void;
+  onSelectBot: (id: string) => void;
   onNew: (cwd?: string | null) => void;
   onRefresh: () => void;
   onOpenSettings: () => void;
-  onAddProject: (path?: string) => void;
-  onHideProject: (path: string) => void;
+  onOpenBot: (botId: string, tab: string) => void;
+  onBotCreated: (id: string) => void;
   onRename: (id: string, title: string) => Promise<void>;
   onFlag: (id: string, name: "pinned" | "archived", on: boolean) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
@@ -18,15 +21,31 @@ interface Props {
   onLanguage: (lang: "en" | "zh") => void;
 }
 
+const NEW_SOUL = `# Bot
+
+You are a helpful Freehand bot.
+
+## Memory
+- Keep durable facts in MEMORY.md; use memory_write and memory_search.
+- Keep topic notes in memory/<topic>.md.
+
+## Tools
+- The built-in bots MCP server is always available: \`freehand mcp tools bots\`.
+- Use send_message / inbox / reply / call_bot to talk to other bots.
+- Manage scheduled tasks with schedule_list / schedule_add / schedule_remove / schedule_toggle / schedule_run_now.
+`;
+
 export function Sidebar({
   overview,
   activeId,
+  activeBot,
   onSelect,
+  onSelectBot,
   onNew,
   onRefresh,
   onOpenSettings,
-  onAddProject,
-  onHideProject,
+  onOpenBot,
+  onBotCreated,
   onRename,
   onFlag,
   onDelete,
@@ -36,30 +55,33 @@ export function Sidebar({
   const { t, lang } = useI18n();
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<any[]>([]);
-  const [foundProjects, setFoundProjects] = useState<any[]>([]);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [archived, setArchived] = useState<any[]>([]);
   const [archivedFor, setArchivedFor] = useState("");
+  const [newBotOpen, setNewBotOpen] = useState(false);
+  const [botForm, setBotForm] = useState({
+    id: "",
+    name: "",
+    description: "",
+    model: "",
+    workspace: "",
+    soul: NEW_SOUL,
+  });
+  const [botError, setBotError] = useState("");
+  const [creatingBot, setCreatingBot] = useState(false);
 
   useEffect(() => {
     if (!query.trim()) {
       setHits([]);
-      setFoundProjects([]);
       return;
     }
     const timer = setTimeout(() => {
       apiGet(`/api/search?q=${encodeURIComponent(query.trim())}`)
-        .then((d) => {
-          setHits(Array.isArray(d.hits) ? d.hits : []);
-          setFoundProjects(Array.isArray(d.projects) ? d.projects : []);
-        })
-        .catch(() => {
-          setHits([]);
-          setFoundProjects([]);
-        });
+        .then((d) => setHits(Array.isArray(d.hits) ? d.hits : []))
+        .catch(() => setHits([]));
     }, 200);
     return () => clearTimeout(timer);
   }, [query]);
@@ -97,13 +119,37 @@ export function Sidebar({
     if (showArchived) void loadArchived();
   }, [showArchived, loadArchived]);
 
-  const projects: any[] = Array.isArray(overview?.projects) ? overview.projects : [];
-  const pinned: any[] = Array.isArray(overview?.pinned) ? overview.pinned : [];
-  const noProject = overview?.no_project || { sessions: [], count: 0 };
-  const firstProject = projects.find((p) => p.path && !p.missing)?.path || undefined;
+  const bots: any[] = Array.isArray(overview?.bots) ? overview.bots : [];
+  const active = bots.find((b) => b.id === activeBot) || bots.find((b) => b.id === "default") || bots[0];
+  const botSessions: any[] = Array.isArray(active?.sessions) ? active.sessions : [];
+  const pinned = botSessions.filter((s) => s.pinned);
+  const rest = botSessions.filter((s) => !s.pinned);
+  const visibleHits = query.trim() ? hits.filter((h) => !active || !h.bot || h.bot === active.id) : [];
+  const visibleArchived = archived.filter((h) => !active || !h.bot || h.bot === active.id);
 
   const stop = (e: React.MouseEvent) => {
     e.stopPropagation();
+  };
+
+  const submitBot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBotError("");
+    setCreatingBot(true);
+    try {
+      const body: Record<string, string> = { id: botForm.id.trim() };
+      for (const key of ["name", "description", "model", "workspace", "soul"] as const) {
+        if (botForm[key].trim()) body[key] = botForm[key];
+      }
+      const res = await apiPost("/api/bots", body);
+      const id = res?.bot?.id || botForm.id.trim();
+      setNewBotOpen(false);
+      setBotForm({ id: "", name: "", description: "", model: "", workspace: "", soul: NEW_SOUL });
+      onBotCreated(id);
+    } catch (err) {
+      setBotError(errorText(err));
+    } finally {
+      setCreatingBot(false);
+    }
   };
 
   const rowMenu = (s: any) => (
@@ -239,7 +285,7 @@ export function Sidebar({
       <button
         className="new-chat-btn"
         onClick={() => {
-          onNew(firstProject ?? undefined);
+          onNew();
           setMobileOpen(false);
         }}
       >
@@ -254,101 +300,94 @@ export function Sidebar({
         />
       </div>
       <div className="sidebar-scroll">
-        {query.trim() ? (
-          <>
-            <div className="sidebar-section">
-              <div className="section-head">{t("Search sessions")} “{query.trim()}”</div>
-              {hits.length === 0 ? <div className="muted small">{t("No matching conversations")}</div> : null}
-              {hits.map((h) => (
-                <div key={h.id}>
-                  {renderSession(h, true)}
-                  {h.line ? <div className="hit-line">{h.line}</div> : null}
-                </div>
-              ))}
+        <div className="sidebar-section bots-section">
+          <div className="section-head">
+            <span>{t("Bots")}</span>
+            <button
+              className="mini-add"
+              title={t("New bot")}
+              aria-label={t("New bot")}
+              onClick={() => {
+                setBotError("");
+                setNewBotOpen(true);
+              }}
+            >
+              ＋
+            </button>
+          </div>
+          {bots.map((b) => (
+            <button
+              key={b.id}
+              className={`bot-row ${active?.id === b.id ? "active" : ""}`}
+              data-bot-id={b.id}
+              onClick={() => {
+                onSelectBot(b.id);
+                setMobileOpen(false);
+              }}
+              title={b.description || b.id}
+            >
+              <span className="bot-row-name">{b.name || b.id}</span>
+              <span className="bot-row-id">{b.id}</span>
+              {b.unread ? (
+                <span className="bot-unread" title={t("Unread messages")}>
+                  {b.unread}
+                </span>
+              ) : null}
+            </button>
+          ))}
+        </div>
+        {active ? (
+          <div className="sidebar-section bot-nav" data-active-bot={active.id}>
+            <div className="bot-nav-title">
+              {active.name || active.id} <span className="muted small">{active.id}</span>
             </div>
-            {foundProjects.length ? (
-              <div className="sidebar-section">
-                <div className="section-head">{t("Projects")}</div>
-                {foundProjects.map((p) => (
-                  <button key={p.path} className="project-found" onClick={() => onNew(p.path)} title={p.path}>
-                    {p.name} <span className="muted small">{p.count}</span>
-                  </button>
-                ))}
+            <div className="bot-nav-actions">
+              <button className="mini-btn" onClick={() => onOpenBot(active.id, "schedules")}>
+                {t("Schedules")}
+              </button>
+              <button className="mini-btn" onClick={() => onOpenBot(active.id, "inbox")}>
+                {t("Inbox")}
+                {active.unread ? ` (${active.unread})` : ""}
+              </button>
+              <button className="mini-btn" onClick={() => onOpenBot(active.id, "general")}>
+                {t("Bot settings")}
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {query.trim() ? (
+          <div className="sidebar-section">
+            <div className="section-head">
+              {t("Search sessions")} “{query.trim()}”
+            </div>
+            {visibleHits.length === 0 ? <div className="muted small">{t("No matching conversations")}</div> : null}
+            {visibleHits.map((h) => (
+              <div key={h.id}>
+                {renderSession(h, true)}
+                {h.line ? <div className="hit-line">{h.line}</div> : null}
               </div>
-            ) : null}
-          </>
+            ))}
+          </div>
         ) : (
           <>
             {pinned.length ? (
               <div className="sidebar-section">
                 <div className="section-head">{t("Pinned")}</div>
-                {pinned.map((s) => renderSession(s, true))}
+                {pinned.map((s) => renderSession(s, false))}
               </div>
             ) : null}
             <div className="sidebar-section">
               <div className="section-head">
                 <span>
-                  {t("No project")}
-                  {noProject.count ? <span className="count">{noProject.count}</span> : null}
+                  {t("Conversations")}
+                  {rest.length ? <span className="count">{rest.length}</span> : null}
                 </span>
-                <button className="mini-add" title={t("New conversation")} onClick={() => onNew(null)}>
+                <button className="mini-add" title={t("New conversation")} onClick={() => onNew()}>
                   ＋
                 </button>
               </div>
-              {(noProject.sessions || []).map((s: any) => renderSession(s, false))}
-            </div>
-            {projects.map((p) => (
-              <div className="sidebar-section" key={p.path || p.name}>
-                <div className="section-head">
-                  <span className="project-name" title={p.path || p.name}>
-                    {p.name}
-                    {p.count ? <span className="count">{p.count}</span> : null}
-                    {p.missing ? <span className="mini-tag">{t("Missing")}</span> : null}
-                  </span>
-                  <span className="side-head-actions">
-                    {p.path ? (
-                      <button className="mini-add" title={`${t("New conversation")} · ${p.name}`} onClick={() => onNew(p.path)}>
-                        ＋
-                      </button>
-                    ) : null}
-                    {p.path ? (
-                      <button
-                        className="mini-remove"
-                        title={t("Remove from sidebar")}
-                        onClick={() => {
-                          if (window.confirm(t("Remove this project from the sidebar? Its sessions are kept."))) {
-                            onHideProject(p.path);
-                          }
-                        }}
-                      >
-                        ×
-                      </button>
-                    ) : null}
-                  </span>
-                </div>
-                {(p.sessions || []).map((s: any) => renderSession(s, false))}
-              </div>
-            ))}
-            <div className="sidebar-section">
-              <div className="section-head">
-                <span>{t("Projects")}</span>
-                <span className="side-head-actions">
-                  <button className="mini-add" title={t("Add project")} onClick={() => onAddProject()}>
-                    ＋
-                  </button>
-                  <button
-                    className="mini-add"
-                    title={t("Restore project (folder path)")}
-                    onClick={() => {
-                      const path = window.prompt(t("Restore project (folder path)"), "");
-                      if (path && path.trim()) onAddProject(path.trim());
-                    }}
-                  >
-                    ↺
-                  </button>
-                </span>
-              </div>
-              {projects.length === 0 ? <div className="muted small">{t("No projects yet")}</div> : null}
+              {rest.length === 0 ? <div className="muted small">{t("No conversations yet")}</div> : null}
+              {rest.map((s) => renderSession(s, false))}
             </div>
           </>
         )}
@@ -364,10 +403,10 @@ export function Sidebar({
             ) : null}
           </div>
           {showArchived ? (
-            archivedFor === "all" && archived.length === 0 ? (
+            archivedFor === "all" && visibleArchived.length === 0 ? (
               <div className="muted small">{t("No archived conversations")}</div>
             ) : (
-              archived.map((s) => renderSession(s, true))
+              visibleArchived.map((s) => renderSession(s, true))
             )
           ) : null}
         </div>
@@ -388,6 +427,79 @@ export function Sidebar({
       </button>
       <aside className={`sidebar ${mobileOpen ? "mobile-open" : ""}`}>{body}</aside>
       {mobileOpen ? <div className="sidebar-backdrop" onClick={() => setMobileOpen(false)} /> : null}
+      {newBotOpen ? (
+        <Modal title={t("New bot")} onClose={() => setNewBotOpen(false)}>
+          <form className="bot-create-form" onSubmit={submitBot}>
+            <label>
+              {t("Bot id")}
+              <input
+                name="id"
+                value={botForm.id}
+                onChange={(e) => setBotForm({ ...botForm, id: e.target.value })}
+                placeholder="helper"
+                required
+              />
+            </label>
+            <label>
+              {t("Display name")}
+              <input
+                name="name"
+                value={botForm.name}
+                onChange={(e) => setBotForm({ ...botForm, name: e.target.value })}
+                placeholder={t("Optional")}
+              />
+            </label>
+            <label>
+              {t("Description")}
+              <input
+                name="description"
+                value={botForm.description}
+                onChange={(e) => setBotForm({ ...botForm, description: e.target.value })}
+              />
+            </label>
+            <label>
+              {t("Model (optional)")}
+              <input
+                name="model"
+                value={botForm.model}
+                onChange={(e) => setBotForm({ ...botForm, model: e.target.value })}
+                placeholder={t("Inherit default")}
+              />
+            </label>
+            <label>
+              {t("Workspace")}
+              <input
+                name="workspace"
+                value={botForm.workspace}
+                onChange={(e) => setBotForm({ ...botForm, workspace: e.target.value })}
+                placeholder={t("Default bot workspace")}
+              />
+            </label>
+            <label>
+              {t("Initial SOUL")}
+              <textarea
+                name="soul"
+                rows={8}
+                value={botForm.soul}
+                onChange={(e) => setBotForm({ ...botForm, soul: e.target.value })}
+              />
+            </label>
+            {botError ? (
+              <div className="bot-form-error" role="alert">
+                {botError}
+              </div>
+            ) : null}
+            <div className="modal-actions">
+              <button className="ghost" type="button" onClick={() => setNewBotOpen(false)}>
+                {t("Cancel")}
+              </button>
+              <button className="primary" type="submit" disabled={creatingBot}>
+                {t("Create bot")}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      ) : null}
     </>
   );
 }
