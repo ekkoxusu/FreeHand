@@ -40,6 +40,8 @@ type Item =
 interface Props {
   sessionId: string;
   bot?: any;
+  sessionMeta?: any;
+  onOpenPrimary?: () => void;
   sidebarCollapsed?: boolean;
   onExpandSidebar?: () => void;
   workbenchActive?: boolean;
@@ -341,6 +343,8 @@ const LOCAL_COMMANDS: [string, string][] = [
 export function Chat({
   sessionId,
   bot,
+  sessionMeta,
+  onOpenPrimary,
   sidebarCollapsed = false,
   onExpandSidebar,
   workbenchActive = false,
@@ -1756,7 +1760,14 @@ export function Chat({
               ⟩
             </button>
           ) : null}
+          {onOpenPrimary ? (
+            <button className="topbar-btn" onClick={onOpenPrimary} title={t("Back to primary session")}>
+              ← {t("Main")}
+            </button>
+          ) : null}
           {bot ? <BotAvatar bot={bot} size={20} /> : null}
+          {sessionMeta?.role === "primary" ? <span className="primary-pill">{t("Main")}</span> : null}
+          {sessionMeta?.role === "worker" ? <span className="worker-pill">{t("Worker")}</span> : null}
           {renaming !== null ? (
             <form
               className="rename-inline"

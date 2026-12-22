@@ -169,7 +169,11 @@ function AppInner() {
   useEffect(() => {
     const bots = Array.isArray(overview?.bots) ? overview.bots : [];
     if (bots.length && !bots.some((b: any) => b.id === activeBot)) setActiveBot("default");
-  }, [overview, activeBot, setActiveBot]);
+    if (!activeId && bots.length) {
+      const bot = bots.find((b: any) => b.id === activeBot) || bots.find((b: any) => b.id === "default") || bots[0];
+      if (bot?.primary_session_id) setActiveId(bot.primary_session_id);
+    }
+  }, [overview, activeBot, activeId, setActiveBot, setActiveId]);
 
   useEffect(() => {
     if (!hasToken) return;
@@ -236,6 +240,7 @@ function AppInner() {
   const firstSessionId = (data: any, botId: string): string | null => {
     if (!data) return null;
     const bot = Array.isArray(data.bots) ? data.bots.find((b: any) => b.id === botId) : null;
+    if (bot?.primary_session_id) return bot.primary_session_id;
     if (bot && Array.isArray(bot.sessions) && bot.sessions.length) return bot.sessions[0].id;
     if (Array.isArray(data.pinned) && data.pinned[0]?.id) return data.pinned[0].id;
     for (const p of data.projects || []) {
@@ -249,11 +254,29 @@ function AppInner() {
       setActiveBot(id);
       const bot = Array.isArray(overview?.bots) ? overview.bots.find((b: any) => b.id === id) : null;
       const sessions = Array.isArray(bot?.sessions) ? bot.sessions : [];
-      const current = sessions.find((s: any) => s.id === activeId);
-      setActiveId(current ? activeId : sessions[0]?.id || null);
+      const isCurrentInBot =
+        activeId && (bot?.primary_session_id === activeId || sessions.some((s: any) => s.id === activeId));
+      setActiveId(isCurrentInBot ? activeId : bot?.primary_session_id || sessions[0]?.id || null);
       setView("chat");
     },
-    [activeBot, activeId, overview, setActiveBot, setActiveId],
+    [activeId, overview, setActiveBot, setActiveId],
+  );
+
+  const resetPrimarySession = useCallback(
+    async (botId: string) => {
+      setError("");
+      try {
+        const res = await apiPost(`/api/bots/${encodeURIComponent(botId)}/primary-session/reset`, {});
+        await refreshOverview();
+        if (res?.session_id) {
+          setActiveId(res.session_id);
+          setView("chat");
+        }
+      } catch (e) {
+        setError(errorText(e));
+      }
+    },
+    [refreshOverview, setActiveId],
   );
 
   const openBot = useCallback(
@@ -340,6 +363,15 @@ function AppInner() {
     return bots.find((b: any) => b.id === activeBot) || null;
   }, [overview, activeBot]);
 
+  const activeSessionMeta = useMemo(() => {
+    if (!activeId || !currentBotObj) return null;
+    if (currentBotObj.primary_session_id === activeId) {
+      return currentBotObj.primary_session || { id: activeId, role: "primary" };
+    }
+    const list = Array.isArray(currentBotObj.sessions) ? currentBotObj.sessions : [];
+    return list.find((s: any) => s.id === activeId) || null;
+  }, [activeId, currentBotObj]);
+
   if (!hasToken) {
     return (
       <>
@@ -368,6 +400,12 @@ function AppInner() {
     <Chat
       sessionId={activeId}
       bot={currentBotObj}
+      sessionMeta={activeSessionMeta}
+      onOpenPrimary={
+        activeSessionMeta?.role === "worker" && (activeSessionMeta.parent_session_id || currentBotObj?.primary_session_id)
+          ? () => selectSession(activeSessionMeta.parent_session_id || currentBotObj.primary_session_id)
+          : undefined
+      }
       sidebarCollapsed={sidebarCollapsed}
       onExpandSidebar={() => setSidebarCollapsed(false)}
       workbenchActive={workbenchActive}
@@ -406,6 +444,7 @@ function AppInner() {
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
         onSelect={selectSession}
         onSelectBot={selectBot}
+        onResetPrimary={resetPrimarySession}
         onNew={(cwd) => void createSession(cwd)}
         onRefresh={() => void refreshOverview()}
         onOpenSettings={() => setView("settings")}

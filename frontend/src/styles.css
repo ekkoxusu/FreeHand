@@ -3694,3 +3694,114 @@ html[data-theme="light"] .jsonrender-card {
   align-items: center;
   gap: 6px;
 }
+
+/* ---------- Orca primary session & worker tree ---------- */
+.primary-session-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.primary-session-card:hover {
+  background: var(--bg-hover);
+}
+
+.primary-session-card.active {
+  border-color: var(--border-strong);
+  box-shadow: inset 2px 0 0 var(--glow-start);
+}
+
+.primary-pill,
+.worker-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+  letter-spacing: 0.01em;
+}
+
+.primary-pill {
+  background: color-mix(in srgb, var(--glow-start) 16%, transparent);
+  color: var(--glow-start);
+}
+
+.worker-pill {
+  background: var(--bg-elev2);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+}
+
+.worker-tree {
+  position: relative;
+  margin-top: 4px;
+  margin-left: 12px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.worker-row {
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
+  min-height: 28px;
+  padding-right: 2px;
+}
+
+.worker-row:hover {
+  background: var(--bg-hover);
+}
+
+.worker-row.active {
+  background: var(--bg-elev);
+  box-shadow: inset 2px 0 0 var(--glow-start);
+}
+
+.worker-row .session-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 12.5px;
+}
+
+.worker-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.worker-status-dot.status-running {
+  background: var(--glow-start);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--glow-start) 22%, transparent);
+}
+
+.worker-status-dot.status-done {
+  background: var(--ok);
+}
+
+.worker-status-dot.status-error {
+  background: var(--danger);
+}

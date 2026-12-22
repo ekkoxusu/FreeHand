@@ -13,6 +13,7 @@ interface Props {
   onToggleCollapse?: () => void;
   onSelect: (id: string) => void;
   onSelectBot: (id: string) => void;
+  onResetPrimary?: (botId: string) => Promise<void>;
   onNew: (cwd?: string | null) => void;
   onRefresh: () => void;
   onOpenSettings: () => void;
@@ -47,6 +48,7 @@ export function Sidebar({
   onToggleCollapse,
   onSelect,
   onSelectBot,
+  onResetPrimary,
   onNew,
   onRefresh,
   onOpenSettings,
@@ -127,9 +129,12 @@ export function Sidebar({
 
   const bots: any[] = Array.isArray(overview?.bots) ? overview.bots : [];
   const active = bots.find((b) => b.id === activeBot) || bots.find((b) => b.id === "default") || bots[0];
+  const primarySession: any = active?.primary_session || null;
   const botSessions: any[] = Array.isArray(active?.sessions) ? active.sessions : [];
-  const pinned = botSessions.filter((s) => s.pinned);
-  const rest = botSessions.filter((s) => !s.pinned);
+  const workers = botSessions.filter((s) => s.role === "worker");
+  const normalSessions = botSessions.filter((s) => s.role !== "worker");
+  const pinned = normalSessions.filter((s) => s.pinned);
+  const rest = normalSessions.filter((s) => !s.pinned);
   const visibleHits = query.trim() ? hits.filter((h) => !active || !h.bot || h.bot === active.id) : [];
   const visibleArchived = archived.filter((h) => !active || !h.bot || h.bot === active.id);
 
@@ -390,6 +395,75 @@ export function Sidebar({
           </div>
         ) : (
           <>
+            {active && primarySession ? (
+              <div className="sidebar-section primary-tree-section">
+                <div className="section-head">
+                  <span>{t("Primary session")}</span>
+                  {onResetPrimary ? (
+                    <button
+                      className="mini-add"
+                      title={t("Reset primary session")}
+                      aria-label={t("Reset primary session")}
+                      onClick={() => {
+                        if (window.confirm(t("Archive the current primary session and start a fresh one?"))) {
+                          void onResetPrimary(active.id);
+                        }
+                      }}
+                    >
+                      ↺
+                    </button>
+                  ) : null}
+                </div>
+                <button
+                  className={`primary-session-card ${activeId === primarySession.id ? "active" : ""}`}
+                  onClick={() => {
+                    onSelect(primarySession.id);
+                    setMobileOpen(false);
+                  }}
+                >
+                  <span className="primary-pill">{t("Main")}</span>
+                  <span className="session-title-text">
+                    {primarySession.title || `${active.name || active.id} ${t("Primary session")}`}
+                  </span>
+                  {primarySession.busy ? <span className="busy-dot" title={t("Running")} /> : null}
+                </button>
+                {workers.length ? (
+                  <div className="worker-tree">
+                    {workers.map((w) => {
+                      const status = w.busy ? "running" : w.dispatch_status || "done";
+                      return (
+                        <div
+                          key={w.id}
+                          className={`worker-row ${activeId === w.id ? "active" : ""}`}
+                          title={w.dispatch_task || w.title}
+                        >
+                          <button
+                            className="session-main"
+                            onClick={() => {
+                              onSelect(w.id);
+                              setMobileOpen(false);
+                            }}
+                          >
+                            <span
+                              className={`worker-status-dot status-${status}`}
+                              title={
+                                status === "running"
+                                  ? t("Running")
+                                  : status === "error"
+                                    ? t("Failed")
+                                    : t("Completed")
+                              }
+                            />
+                            <span className="session-title-text">{w.title || t("Worker session")}</span>
+                          </button>
+                          {rowMenu(w)}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             {pinned.length ? (
               <div className="sidebar-section">
                 <div className="section-head">{t("Pinned")}</div>
