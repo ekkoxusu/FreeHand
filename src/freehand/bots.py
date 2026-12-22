@@ -37,6 +37,11 @@ You are {name} (bot id: `{id}`).
 - Talk to other bots with `send_message`, `inbox`, `read_thread`, `reply` and `call_bot`.
 - Manage your own scheduled tasks with `schedule_list`, `schedule_add`, `schedule_remove`, `schedule_toggle`
   and `schedule_run_now` (times are in Asia/Shanghai, UTC+8).
+- **Primary & Worker Sessions**: Your main conversation with the user is your primary session. Answer quick
+  questions directly; for substantive, long-running, or parallel work, delegate it into a dedicated FreeHand
+  worker session using `dispatch_session(task, title, cwd, worktree, wait, notify_parent)`. You can monitor
+  or follow up on dispatched sessions with `session_list`, `session_read`, and `session_send`. Completed
+  worker sessions automatically report their result back to the primary session.
 - Your `tools/` directory is on PATH; skills live in `skills/`, commands in `commands/`.
 """
 
@@ -118,6 +123,7 @@ def _bot_info(bot_id: str, data: dict[str, Any]) -> dict[str, Any]:
     info["enabled"] = info.get("enabled", True) is not False
     info["path"] = str(bot_dir(bot_id))
     info["has_avatar"] = avatar_info(bot_id) is not None
+    info["primary_session_id"] = data.get("primary_session_id") or None
     return info
 
 
@@ -291,6 +297,24 @@ def update_bot(bot_id: str, fields: dict[str, Any]) -> dict[str, Any]:
     return _bot_info(bot_id, data)
 
 
+def set_primary_session(bot_id: str, session_id: str | None) -> dict[str, Any]:
+    if not valid_id(bot_id):
+        raise BotError(f"Invalid bot id {bot_id!r}.")
+    data = _read(bot_id)
+    if data is None:
+        if bot_id == "default":
+            ensure_default()
+            data = _read(bot_id)
+        if data is None:
+            raise BotError(f"No bot is called {bot_id!r}.")
+    if session_id:
+        data["primary_session_id"] = str(session_id)
+    else:
+        data.pop("primary_session_id", None)
+    _write_json(bot_dir(bot_id) / "bot.json", data)
+    return _bot_info(bot_id, data)
+
+
 def delete_bot(bot_id: str) -> None:
     if not valid_id(bot_id):
         raise BotError(f"Invalid bot id {bot_id!r}.")
@@ -427,9 +451,43 @@ def memory_files(bot_id: str) -> list[dict[str, str]]:
     return rows
 
 
+def memory_delete(bot_id: str, file: str) -> list[dict[str, str]]:
+    """Clear MEMORY.md or delete a topic memory file, returning the updated file list."""
+    path = memory_file(bot_id, file)
+    if path.name == "MEMORY.md" and path.parent == bot_dir(bot_id):
+        path.write_text("", encoding="utf-8")
+    else:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+    return memory_files(bot_id)
+
+
 def skills(bot_id: str) -> list[str]:
     root = bot_dir(bot_id) / "skills"
     return sorted(p.parent.name for p in root.glob("*/SKILL.md")) if root.is_dir() else []
+
+
+def skill_details(bot_id: str) -> list[dict[str, str]]:
+    """Return metadata for each SKILL.md under a bot's skills directory."""
+    from freehand import session as session_mod
+    root = bot_dir(bot_id) / "skills"
+    rows: list[dict[str, str]] = []
+    if not root.is_dir():
+        return rows
+    for path in sorted(root.glob("*/SKILL.md")):
+        try:
+            meta = session_mod.front_matter(path.read_text(encoding="utf-8", errors="replace")[:8000])
+        except OSError:
+            continue
+        name = meta.get("name") or path.parent.name
+        rows.append({
+            "name": name,
+            "description": " ".join((meta.get("description") or "").split())[:500],
+            "path": str(path),
+        })
+    return rows
 
 
 def commands(bot_id: str) -> list[dict[str, str]]:

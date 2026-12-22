@@ -1662,6 +1662,7 @@ class Agent:
         outfile = self.out_path(k)
         env = _shellenv.filter_env(dict(os.environ), self.cfg.get("shell_environment_policy"))
         env["FREEHAND_SESSION"] = str(self.h)
+        env["FREEHAND_SESSION_ID"] = Path(self.h).name
         if self.cfg.get("bot"):
             env["FREEHAND_BOT_ID"] = str(self.cfg["bot"])
         if self.cfg.get("bot_tools_dir"):

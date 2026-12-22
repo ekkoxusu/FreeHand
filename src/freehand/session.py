@@ -598,7 +598,8 @@ def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None
 
 def create(cwd: Path | None, *, interactive: bool, overrides: dict[str, Any] | None = None,
            project: bool = True, worktree: dict[str, Any] | None = None, web: bool = False,
-           bot: str | None = None) -> Path:
+           bot: str | None = None, role: str | None = None, parent_session_id: str | None = None,
+           dispatch_task: str | None = None, title: str | None = None) -> Path:
     sid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     bot_id = bot or "default"
     bot_info = bots.get_bot(bot_id)
@@ -633,13 +634,36 @@ def create(cwd: Path | None, *, interactive: bool, overrides: dict[str, Any] | N
     if not project:
         config.update(workdir=str(cwd), project_instructions=False)
     (d / "config.json").write_text(json.dumps(config, indent=1) + "\n", encoding="utf-8")
-    info = {"id": sid, "cwd": str(cwd), "project": str(cwd) if project else None,
-            "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "interactive": interactive, "bot": bot_id}
+    info: dict[str, Any] = {"id": sid, "cwd": str(cwd), "project": str(cwd) if project else None,
+                            "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "interactive": interactive, "bot": bot_id}
+    if role:
+        info["role"] = role
+    if parent_session_id:
+        info["parent_session_id"] = parent_session_id
+    if dispatch_task:
+        info["dispatch_task"] = dispatch_task
+    if role == "worker":
+        info["dispatch_status"] = "running"
+    if title:
+        info["title"] = title
     if worktree and project:
         info.update(project=str(worktree["project"]), worktree={k: str(worktree.get(k) or "")
                                                                  for k in ("branch", "base")})
-    (d / "session.json").write_text(json.dumps(info, indent=1) + "\n", encoding="utf-8")
+    (d / "session.json").write_text(json.dumps(info, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     return d
+
+
+def update_info(d: Path, updates: dict[str, Any]) -> dict[str, Any]:
+    """Atomically merge *updates* into a session's session.json (None values remove the key)."""
+    path = d / "session.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for k, v in updates.items():
+        if v is None:
+            data.pop(k, None)
+        else:
+            data[k] = v
+    _atomic_write_json(path, data)
+    return data
 
 
 def project_path(info: dict[str, Any]) -> str | None:

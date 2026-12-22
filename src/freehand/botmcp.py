@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import sys
 from typing import Any
 
@@ -33,6 +34,16 @@ def _identity() -> str:
     if not bot_id:
         raise ToolError("FREEHAND_BOT_ID is not set; the bots tools only work inside a bot session.")
     return bot_id
+
+
+def _current_session_id() -> str | None:
+    sid = os.environ.get("FREEHAND_SESSION_ID", "").strip()
+    if sid:
+        return sid
+    raw_dir = os.environ.get("FREEHAND_SESSION", "").strip()
+    if raw_dir:
+        return Path(raw_dir).name or None
+    return None
 
 
 def _schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -81,6 +92,32 @@ TOOLS: list[dict[str, Any]] = [
      "replace).", "inputSchema": _schema({"file": {"type": "string"}, "content": {"type": "string"},
                                           "mode": {"type": "string", "enum": ["append", "replace"],
                                                    "default": "append"}}, ["file", "content"])},
+    {"name": "dispatch_session",
+     "description": "Spawn a dedicated FreeHand worker session under this bot's primary session to execute a task "
+     "(asynchronous by default; when finished it automatically reports back to the primary session).",
+     "inputSchema": _schema({
+         "task": {"type": "string", "description": "Clear task prompt for the worker session"},
+         "title": {"type": "string", "description": "Short human-readable title shown in the sidebar"},
+         "cwd": {"type": "string", "description": "Optional working directory path; defaults to the bot workspace"},
+         "worktree": {"type": "object", "description": "Optional git worktree spec {branch, base}"},
+         "wait": {"type": "boolean", "default": False,
+                  "description": "Wait synchronously for completion instead of returning immediately"},
+         "timeout_s": {"type": "number", "description": "Optional timeout in seconds"},
+         "notify_parent": {"type": "boolean", "default": True,
+                           "description": "Automatically send a summary back to the parent session on completion"}},
+         ["task"])},
+    {"name": "session_list",
+     "description": "List worker sessions dispatched by this bot (with status: running, done, or error).",
+     "inputSchema": _schema({"all_parents": {"type": "boolean", "default": False}})},
+    {"name": "session_read",
+     "description": "Read the status, latest reply, and recent messages of a dispatched worker session.",
+     "inputSchema": _schema({"session_id": {"type": "string"}, "limit": {"type": "integer", "default": 12}},
+                            ["session_id"])},
+    {"name": "session_send",
+     "description": "Send a follow-up instruction to an existing worker session.",
+     "inputSchema": _schema({"session_id": {"type": "string"}, "text": {"type": "string"},
+                             "mode": {"type": "string", "enum": ["queue", "steer"], "default": "queue"}},
+                            ["session_id", "text"])},
 ]
 
 
@@ -166,6 +203,48 @@ def call_tool(name: str, args: dict[str, Any]) -> str:
                     {"file": str(args.get("file") or "MEMORY.md"), "content": str(args.get("content") or ""),
                      "mode": mode})
         return _json({"file": data.get("file"), "chars": data.get("chars"), "mode": data.get("mode")})
+    if name == "dispatch_session":
+        wait = bool(args.get("wait", False))
+        timeout_s = args.get("timeout_s")
+        body = {
+            "bot": bot_id,
+            "parent_session_id": _current_session_id(),
+            "task": str(args.get("task") or ""),
+            "title": str(args.get("title") or ""),
+            "wait": wait,
+            "notify_parent": bool(args.get("notify_parent", True)),
+        }
+        if args.get("cwd"):
+            body["cwd"] = str(args["cwd"])
+        if args.get("worktree"):
+            body["worktree"] = args["worktree"]
+        if timeout_s is not None:
+            body["timeout_s"] = timeout_s
+        req_timeout = max(30.0, float(timeout_s or 600) + 30) if wait else 30.0
+        data = post("/api/sessions/dispatch", body, timeout=req_timeout)
+        return _json(data)
+    if name == "session_list":
+        params: dict[str, Any] = {}
+        if not bool(args.get("all_parents", False)):
+            parent_id = _current_session_id()
+            if parent_id:
+                params["parent_session_id"] = parent_id
+        data = get(f"/api/bots/{quote(bot_id)}/dispatched-sessions", **params)
+        return _json(data.get("sessions", []))
+    if name == "session_read":
+        sid = str(args.get("session_id") or "").strip()
+        if not sid:
+            raise ToolError("session_id is required.")
+        limit = int(args.get("limit") or 12)
+        data = get(f"/api/sessions/{quote(sid)}/summary", limit=limit)
+        return _json(data)
+    if name == "session_send":
+        sid = str(args.get("session_id") or "").strip()
+        if not sid:
+            raise ToolError("session_id is required.")
+        data = post(f"/api/sessions/{quote(sid)}/dispatch-send",
+                    {"text": str(args.get("text") or ""), "mode": str(args.get("mode") or "queue")})
+        return _json(data)
     raise KeyError(name)
 
 

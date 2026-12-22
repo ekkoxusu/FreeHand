@@ -661,6 +661,22 @@ class Hub:
             s = session.info(c.dir)
             if s:
                 found.append({**s, "asked": c.asked_at or s["asked"]})
+                known.add(c.dir.name)
+        # Primary and dispatched worker sessions are always visible even before their first recorded turn.
+        sroot = session.sessions_dir()
+        if sroot.is_dir():
+            for d in sroot.iterdir():
+                if d.name in known or not d.is_dir() or not (d / "session.json").is_file():
+                    continue
+                try:
+                    raw = json.loads((d / "session.json").read_text(encoding="utf-8"))
+                except Exception:  # noqa: BLE001
+                    continue
+                if raw.get("role") in ("primary", "worker"):
+                    s = session.info(d)
+                    if s:
+                        found.append(s)
+                        known.add(d.name)
         found.sort(key=lambda s: s["asked"], reverse=True)
         return found
 
@@ -817,8 +833,25 @@ class Hub:
         if created_any:
             found = self.listed_sessions()
         for b in all_bots:
+            pid = ensured_primary.get(b["id"]) or b.get("primary_session_id")
             mine = [s for s in found if (s.get("bot") or "default") == b["id"] and s.get("interactive")]
-            live = [self.row(s) for s in mine if not s.get("archived")]
+            primary_row = None
+            live = []
+            for s in mine:
+                if s.get("archived"):
+                    continue
+                r = self.row(s)
+                if pid and r["id"] == pid:
+                    primary_row = r
+                else:
+                    live.append(r)
+            if primary_row is None and pid:
+                pd = session.sessions_dir() / str(pid)
+                if pd.is_dir() and (pd / "session.json").is_file():
+                    try:
+                        primary_row = self.row(session.info(pd))
+                    except Exception:  # noqa: BLE001
+                        primary_row = None
             live.sort(key=lambda r: not r["pinned"])
             try:
                 ws = str(bots.workspace(b))
@@ -828,7 +861,8 @@ class Hub:
             bot_rows.append({"id": b["id"], "name": b.get("name") or b["id"],
                              "description": b.get("description") or "", "enabled": b.get("enabled", True),
                              "workspace": ws, "unread": self.a2a.unread_count(b["id"]),
-                             "primary_session_id": ensured_primary.get(b["id"]) or b.get("primary_session_id"),
+                             "primary_session_id": pid,
+                             "primary_session": primary_row,
                              "sessions": live, "count": len(live),
                              "has_avatar": avatar_url is not None, "avatar_url": avatar_url,
                              "schedules": len(schedules.list_schedules(b["id"]))})
