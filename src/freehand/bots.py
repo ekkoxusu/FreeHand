@@ -1,6 +1,7 @@
 """Built-in bots: files under $FREEHAND_HOME/bots/<id>/, context additions, memory and MCP whitelist."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -10,10 +11,14 @@ from pathlib import Path
 from typing import Any
 
 from freehand.runtime import auth
+from freehand.runtime.imagefiles import image_mime
 
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 MEMORY_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.md$")
 BOT_SUBDIRS = ("memory", "skills", "commands", "schedules", "tools", "workspace")
+AVATAR_MAX_BYTES = 2 * 1024 * 1024
+AVATAR_MIME_EXT = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
+AVATAR_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 SOUL_TEMPLATE = """# {name}
 
 You are {name} (bot id: `{id}`).
@@ -38,6 +43,10 @@ You are {name} (bot id: `{id}`).
 
 class BotError(ValueError):
     """A bot operation the person has to know about; the message is for them."""
+
+
+class AvatarTooLarge(BotError):
+    status = 413
 
 
 def bots_dir() -> Path:
@@ -108,7 +117,70 @@ def _bot_info(bot_id: str, data: dict[str, Any]) -> dict[str, Any]:
     info.setdefault("description", "")
     info["enabled"] = info.get("enabled", True) is not False
     info["path"] = str(bot_dir(bot_id))
+    info["has_avatar"] = avatar_info(bot_id) is not None
     return info
+
+
+def _avatar_files(bot_id: str) -> list[Path]:
+    d = bot_dir(bot_id)
+    if not d.is_dir():
+        return []
+    return [d / f"avatar{suffix}" for suffix in AVATAR_SUFFIXES if (d / f"avatar{suffix}").is_file()]
+
+
+def avatar_info(bot_id: str) -> dict[str, Any] | None:
+    """The newest valid avatar.<ext> in the bot folder (files placed there directly work too)."""
+    if not valid_id(bot_id):
+        return None
+    files = _avatar_files(bot_id)
+    try:
+        files.sort(key=lambda p: p.stat().st_mtime_ns, reverse=True)
+    except OSError:
+        return None
+    for path in files:
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        if len(data) > AVATAR_MAX_BYTES:
+            continue
+        mime = image_mime(data)
+        if mime not in AVATAR_MIME_EXT:
+            continue
+        suffix = path.suffix.lower()
+        allowed = (".jpg", ".jpeg") if mime == "image/jpeg" else (AVATAR_MIME_EXT[mime],)
+        if suffix not in allowed:
+            continue
+        return {"path": path, "data": data, "mime": mime,
+                "version": hashlib.sha256(data).hexdigest()[:16]}
+    return None
+
+
+def save_avatar(bot_id: str, data: bytes) -> None:
+    if len(data) > AVATAR_MAX_BYTES:
+        raise AvatarTooLarge("Avatar is too large (max 2 MB).")
+    mime = image_mime(data)
+    if mime not in AVATAR_MIME_EXT:
+        raise BotError("Avatar must be a PNG, JPEG, WEBP or GIF image.")
+    d = bot_dir(bot_id)
+    d.mkdir(parents=True, exist_ok=True)
+    tmp = d / f".avatar.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp"
+    tmp.write_bytes(data)
+    try:
+        for old in _avatar_files(bot_id):
+            old.unlink()
+        os.replace(tmp, d / f"avatar{AVATAR_MIME_EXT[mime]}")
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def remove_avatar(bot_id: str) -> None:
+    for old in _avatar_files(bot_id):
+        try:
+            old.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def _read(bot_id: str) -> dict[str, Any] | None:

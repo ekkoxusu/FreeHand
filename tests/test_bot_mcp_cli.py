@@ -59,6 +59,7 @@ def test_bots_tools_are_listed_and_callable_over_stdio(tmp_path, isolated_home, 
     assert cli.main(["mcp", "call", "bots", "list_bots"]) == 0
     listed = json.loads(capsys.readouterr().out)
     assert {b["id"] for b in listed} >= {"alpha", "beta", "default"}
+    assert all(b["has_avatar"] is False and "avatar_url" not in b for b in listed)
     assert cli.main(["mcp", "call", "bots", "get_bot", '{"id": "beta"}']) == 0
     detail = json.loads(capsys.readouterr().out)
     assert detail["id"] == "beta" and detail["name"] == "Beta"

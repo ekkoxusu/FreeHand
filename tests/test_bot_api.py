@@ -1,7 +1,9 @@
 """HTTP API seam: bot CRUD, memory/soul, schedules, A2A inbox/threads, sessions per bot and /ag-ui bot param."""
 from __future__ import annotations
 
+import base64
 import json
+import os
 import threading
 import time
 import urllib.error
@@ -248,6 +250,103 @@ def test_state_overview_lists_bots_with_sessions_and_unread(tmp_path, client):
     assert [s["id"] for s in alpha["sessions"]] == [sid]
     assert alpha["sessions"][0]["bot"] == "alpha"
     assert "unread" in alpha and "schedules" in alpha
+
+
+PNG_1X1 = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+JPEG_HEADER = b"\xff\xd8\xff\xe0" + b"\x00" * 16
+
+
+def test_bot_avatar_upload_serve_replace_remove_and_direct_files(tmp_path, client):
+    def raw(path, token=True):
+        headers = {"Authorization": f"Bearer {client.hub.token}"} if token else {}
+        req = urllib.request.Request(client.base + path, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return resp.status, resp.headers.get("Content-Type"), resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.headers.get("Content-Type"), exc.read()
+
+    assert client.request("/api/bots", {"id": "avatar", "name": "Avatar Bot"})[0] == 200
+    status, detail = client.request("/api/bots/avatar")
+    assert status == 200
+    for part in (detail["bot"], detail["summary"]):
+        assert part["has_avatar"] is False and part["avatar_url"] is None
+    status, listed = client.request("/api/bots")
+    row = next(b for b in listed["bots"] if b["id"] == "avatar")
+    assert row["has_avatar"] is False and row["avatar_url"] is None
+    status, state = client.request("/api/state")
+    state_row = next(b for b in state["bots"] if b["id"] == "avatar")
+    assert state_row["has_avatar"] is False and state_row["avatar_url"] is None
+
+    status, saved = client.request(
+        "/api/bots/avatar/avatar",
+        {"data": "data:image/png;base64," + base64.b64encode(PNG_1X1).decode()})
+    assert status == 200
+    assert saved["bot"]["has_avatar"] is True
+    url = saved["bot"]["avatar_url"]
+    assert url and url.startswith("/api/bots/avatar/avatar?") and "v=" in url
+    assert (bots.bot_dir("avatar") / "avatar.png").read_bytes() == PNG_1X1
+    status, listed = client.request("/api/bots")
+    row = next(b for b in listed["bots"] if b["id"] == "avatar")
+    assert row["has_avatar"] is True and row["avatar_url"]
+    status, detail = client.request("/api/bots/avatar")
+    assert detail["bot"]["has_avatar"] is True
+    assert detail["summary"]["avatar_url"] == detail["bot"]["avatar_url"]
+    status, state = client.request("/api/state")
+    state_row = next(b for b in state["bots"] if b["id"] == "avatar")
+    assert state_row["has_avatar"] is True and state_row["avatar_url"]
+    status, ticket = client.request("/api/ticket?scope=/api/bots/avatar/avatar")
+    assert status == 200 and ticket["ticket"]
+
+    # <img>-style load via the issued ticket, without the bearer token
+    status, kind, body = raw(url, token=False)
+    assert status == 200 and kind == "image/png" and body == PNG_1X1
+    assert raw("/api/bots/avatar/avatar", token=False)[0] == 403
+    assert raw("/api/bots/avatar/avatar")[0] == 200
+
+    # validation errors
+    assert client.request("/api/bots/avatar/avatar", {"data": "not-base64!!"})[0] == 400
+    assert client.request("/api/bots/avatar/avatar",
+                          {"data": base64.b64encode(b"plain text").decode()})[0] == 400
+    assert client.request("/api/bots/avatar/avatar",
+                          {"data": base64.b64encode(PNG_1X1 + b"\x00" * (2 * 1024 * 1024)).decode()})[0] == 413
+    assert client.request("/api/bots/nobody/avatar",
+                          {"data": base64.b64encode(PNG_1X1).decode()})[0] == 400
+
+    # replace png with jpeg: old file cleared and URL version changes
+    status, replaced = client.request("/api/bots/avatar/avatar",
+                                      {"data": base64.b64encode(JPEG_HEADER).decode(), "name": "face.jpg"})
+    assert status == 200
+    assert replaced["bot"]["avatar_url"] != url
+    root = bots.bot_dir("avatar")
+    assert not (root / "avatar.png").exists() and (root / "avatar.jpg").read_bytes() == JPEG_HEADER
+    status, kind, body = raw(replaced["bot"]["avatar_url"], token=False)
+    assert status == 200 and kind == "image/jpeg" and body == JPEG_HEADER
+
+    # remove
+    status, removed = client.request("/api/bots/avatar/avatar", {"remove": True})
+    assert status == 200 and removed["bot"]["has_avatar"] is False and removed["bot"]["avatar_url"] is None
+    assert not list(root.glob("avatar.*"))
+    assert raw("/api/bots/avatar/avatar")[0] == 404
+
+    # files placed straight into the bot folder are detected; newest format wins; forged extension is ignored
+    assert client.request("/api/bots", {"id": "direct", "name": "Direct"})[0] == 200
+    direct = bots.bot_dir("direct")
+    png_file = direct / "avatar.png"
+    png_file.write_bytes(PNG_1X1)
+    os.utime(png_file, (1000, 1000))
+    webp_file = direct / "avatar.webp"
+    webp_file.write_bytes(b"RIFF" + (4).to_bytes(4, "little") + b"WEBP" + b"\x00" * 8)
+    os.utime(webp_file, (2000, 2000))
+    status, detail = client.request("/api/bots/direct")
+    assert detail["bot"]["has_avatar"] is True
+    status, kind, body = raw(detail["bot"]["avatar_url"], token=False)
+    assert status == 200 and kind == "image/webp"
+    assert client.request("/api/bots", {"id": "forged", "name": "Forged"})[0] == 200
+    (bots.bot_dir("forged") / "avatar.png").write_bytes(b"<svg></svg>")
+    status, detail = client.request("/api/bots/forged")
+    assert detail["bot"]["has_avatar"] is False and detail["bot"]["avatar_url"] is None
 
 
 def _fake_model(tmp_path, isolated_home, script):

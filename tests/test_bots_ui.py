@@ -1,6 +1,7 @@
 """Headless-browser seam for the React bots UI: sidebar, settings, schedules, inbox and createBot card."""
 from __future__ import annotations
 
+import base64
 import json
 import threading
 import time
@@ -196,6 +197,88 @@ def test_bot_sidebar_switching_settings_schedules_inbox_and_create_form(tmp_path
         page.eval("[...document.querySelectorAll('.bot-nav-actions button')].find(b => b.textContent.includes('Bot settings')).click()")
         page.wait_for("Boolean(document.querySelector('.bot-general-form'))")
         assert page.eval("[...document.querySelectorAll('.bot-general-form button')].find(b => b.textContent.includes('Delete bot')).disabled")
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd)
+
+
+
+def test_bot_avatar_sidebar_fallback_upload_error_and_remove(tmp_path, isolated_home, page):
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+    good = tmp_path / "face.png"
+    good.write_bytes(png)
+    bad = tmp_path / "not-image.txt"
+    bad.write_text("not an image")
+    big = tmp_path / "too-big.png"
+    big.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * (2 * 1024 * 1024))
+
+    bots.create_bot("alpha", name="Alice")
+    bots.create_bot("beta", name="Bob")
+    (bots.bot_dir("beta") / "avatar.png").write_bytes(png)
+
+    httpd, hub = server.make_server(tmp_path, 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        page.navigate(server.address(httpd, hub))
+        page.wait_for("document.querySelectorAll('.bot-row').length >= 3")
+        # no avatar: stable-colour fallback with the display-name's first character
+        assert page.eval("document.querySelector('.bot-row[data-bot-id=alpha] .bot-avatar').tagName") == "SPAN"
+        assert page.eval("document.querySelector('.bot-row[data-bot-id=alpha] .bot-avatar').textContent.trim()") == "A"
+        assert "Alice" in page.eval(
+            "document.querySelector('.bot-row[data-bot-id=alpha] .bot-avatar').getAttribute('aria-label')")
+        # existing avatar: real image in the sidebar
+        page.wait_for("document.querySelector('.bot-row[data-bot-id=beta] .bot-avatar').tagName === 'IMG'")
+        wait_for(lambda: page.eval(
+            "(document.querySelector('.bot-row[data-bot-id=beta] .bot-avatar').naturalWidth || 0) > 0"))
+        assert "Bob" in page.eval(
+            "document.querySelector('.bot-row[data-bot-id=beta] .bot-avatar').getAttribute('aria-label')")
+        # active bot identity next to the bot nav also carries the avatar
+        page.eval("document.querySelector('.bot-row[data-bot-id=beta]').click()")
+        page.wait_for("document.querySelector('.bot-nav')?.dataset.activeBot === 'beta'")
+        assert page.eval("document.querySelector('.bot-nav .bot-avatar')?.tagName") == "IMG"
+        page.eval("document.querySelector('.bot-row[data-bot-id=alpha]').click()")
+        page.wait_for("document.querySelector('.bot-nav')?.dataset.activeBot === 'alpha'")
+        assert page.eval("document.querySelector('.bot-nav .bot-avatar')?.tagName") == "SPAN"
+        page.eval("[...document.querySelectorAll('.bot-nav-actions button')].find(b => b.textContent.includes('Bot settings')).click()")
+        page.wait_for("Boolean(document.querySelector('.bot-panel[data-bot-panel=alpha] .bot-avatar-editor input[type=file]'))")
+        assert page.eval("document.querySelector('.bot-avatar-editor .bot-avatar').tagName") == "SPAN"
+        assert page.eval("document.querySelector('.bot-avatar-editor input[type=file]').disabled") is False
+        assert page.eval(
+            "[...document.querySelectorAll('.bot-avatar-editor button')].find(b => b.textContent.includes('Remove avatar')).disabled")
+
+        def set_file(path):
+            doc = page.call("DOM.getDocument")
+            node = page.call("DOM.querySelector", {"nodeId": doc["root"]["nodeId"],
+                                                   "selector": ".bot-avatar-editor input[type=file]"})
+            page.call("DOM.setFileInputFiles", {"nodeId": node["nodeId"], "files": [str(path)]})
+
+        # upload through the real file input: settings preview and sidebar update together
+        set_file(good)
+        page.wait_for("Boolean(document.querySelector('.bot-avatar-editor .bot-avatar[src]'))")
+        wait_for(lambda: (bots.bot_dir("alpha") / "avatar.png").is_file())
+        assert (bots.bot_dir("alpha") / "avatar.png").read_bytes() == png
+        page.wait_for("document.querySelector('.bot-row[data-bot-id=alpha] .bot-avatar').tagName === 'IMG'")
+        page.wait_for("document.querySelector('.bot-nav .bot-avatar')?.tagName === 'IMG'")
+
+        # rejected upload shows an inline error in settings and keeps the avatar
+        set_file(bad)
+        page.wait_for("Boolean(document.querySelector('.bot-panel-error'))")
+        page.wait_for("document.querySelector('.bot-panel-error').textContent.includes('PNG')")
+        assert (bots.bot_dir("alpha") / "avatar.png").read_bytes() == png
+        # too large is refused in the page before upload
+        set_file(big)
+        page.wait_for("document.querySelector('.bot-panel-error')?.textContent.includes('2 MB')")
+        assert (bots.bot_dir("alpha") / "avatar.png").read_bytes() == png
+
+        # remove falls back to the initial-character avatar in settings and sidebar
+        page.eval("[...document.querySelectorAll('.bot-avatar-editor button')].find(b => b.textContent.includes('Remove avatar')).click()")
+        page.wait_for("!document.querySelector('.bot-avatar-editor .bot-avatar[src]')")
+        wait_for(lambda: not (bots.bot_dir("alpha") / "avatar.png").exists())
+        page.wait_for("document.querySelector('.bot-row[data-bot-id=alpha] .bot-avatar').tagName === 'SPAN'")
+        assert page.eval("document.querySelector('.bot-row[data-bot-id=alpha] .bot-avatar').textContent.trim()") == "A"
+        assert page.eval("document.querySelector('.bot-nav .bot-avatar')?.tagName") == "SPAN"
         assert not page.exceptions, page.exceptions
         assert not page.console_errors, page.console_errors
     finally:

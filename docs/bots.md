@@ -10,6 +10,7 @@ created on first use, and sessions that predate bots (or omit `bot`) belong to `
 $FREEHAND_HOME/
   bots/<id>/
     bot.json            # name, description, optional model/provider/workspace, mcp_servers?, enabled (default true)
+    avatar.<ext>        # optional avatar image (png, jpg/jpeg, webp or gif, at most 2 MB)
     SOUL.md             # bot instructions, appended to $FREEHAND_HOME/AGENTS.md in <user_instructions>
     MEMORY.md           # long-term memory, included in <memory>
     memory/*.md         # topic notes, listed by filename in <memory>
@@ -35,6 +36,27 @@ Creating a bot initialises `bot.json`, `SOUL.md` (identity, memory rules, bots M
 `MEMORY.md`, and the `memory/`, `skills/`, `commands/`, `schedules/`, `tools/`, `workspace/` folders. On first
 initialisation, the names in the global `config.json` `mcp_servers` are copied into `bots/default/bot.json`
 (`mcp_servers`); the global setting is left untouched.
+
+## Avatar
+
+A bot's avatar is `$FREEHAND_HOME/bots/<id>/avatar.<ext>`, where `<ext>` is `png`, `jpg`/`jpeg`, `webp` or `gif`.
+It is not stored in `bot.json`, and there is no avatar when no such file exists. Files placed directly in the bot
+folder are picked up as-is; when several formats exist, the newest file whose magic bytes match its extension wins.
+Uploads are checked by magic bytes (not filename), must be at most 2 MB, and replace every old `avatar.*` file with
+`avatar.<ext>` for the detected format.
+
+`GET /api/bots` items, `GET /api/bots/<id>` (`bot` and `summary`), and `GET /api/state` `bots` entries include
+`has_avatar` (bool) and `avatar_url` (`null` without an avatar, otherwise
+`/api/bots/<id>/avatar?ticket=…&v=<content-hash>`; `v` changes whenever the image changes, so caches do not keep an
+old picture). `GET /api/bots/<id>/avatar` returns the image bytes with the detected `Content-Type`; it accepts the
+bearer token or a path-scoped ticket issued by `/api/ticket?scope=/api/bots/<id>/avatar`, and returns 404 when the bot
+has no avatar.
+
+- `POST /api/bots/<id>/avatar` with `{"data": "<base64 or data:image/…;base64,…>", "name": "optional"}` saves the
+  avatar and returns the same detail as `GET /api/bots/<id>`.
+- `POST /api/bots/<id>/avatar` with `{"remove": true}` deletes the avatar.
+- Invalid base64 or a non-image body returns 400; an image larger than 2 MB returns 413; unknown bot ids return 400.
+- The `bots` MCP `list_bots` tool includes `has_avatar`, never the image bytes.
 
 ## Session context and environment
 
@@ -175,8 +197,11 @@ All routes require the server bearer token and JSON content type for POST.
 
 ## Web UI
 
-The React sidebar's first level is bots: each bot has its sessions, Schedules, Inbox (unread badge) and Bot settings.
-Bot settings edits general fields, MCP whitelist, `SOUL.md`, `MEMORY.md`/`memory/*.md`, lists skills/commands,
+The React sidebar's first level is bots: each bot row and the active bot nav show a 28px round avatar (an image when
+set, otherwise a stable per-id colour with the display name's first character), and each bot has its sessions,
+Schedules, Inbox (unread badge) and Bot settings. Bot settings starts with an avatar preview and upload/remove
+controls (png/jpeg/webp/gif, at most 2 MB; failures show inline), and edits general fields, MCP whitelist, `SOUL.md`,
+`MEMORY.md`/`memory/*.md`, lists skills/commands,
 manages schedules and run history, shows inbox threads/messages with waiting/replied/failed/timeout states, and
 deletes bots (`default` cannot be deleted). A "New bot" form creates bots with a prefilled editable initial SOUL.
 

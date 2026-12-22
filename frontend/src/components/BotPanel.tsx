@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost, errorText } from "../api";
 import { useI18n } from "../i18n";
+import { BotAvatar } from "./BotAvatar";
 
 interface Props {
   botId: string;
@@ -26,6 +27,7 @@ export function BotPanel({ botId, initialTab, onClose, onChanged, onDeleted }: P
   const [detail, setDetail] = useState<any>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [avatarBusy, setAvatarBusy] = useState(false);
   const [form, setForm] = useState({ name: "", description: "", model: "", provider: "", workspace: "" });
   const [whitelist, setWhitelist] = useState<string[]>([]);
   const [soul, setSoul] = useState("");
@@ -127,6 +129,51 @@ export function BotPanel({ botId, initialTab, onClose, onChanged, onDeleted }: P
     }
   };
 
+  const uploadAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setError("");
+    setNotice("");
+    if (file.size > 2 * 1024 * 1024) {
+      setError(t("Avatar must be 2 MB or smaller"));
+      return;
+    }
+    setAvatarBusy(true);
+    try {
+      const data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+      });
+      const res = await apiPost(`/api/bots/${encodeURIComponent(botId)}/avatar`, { data, name: file.name });
+      setDetail(res);
+      setNotice(t("Saved"));
+      onChanged();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const removeAvatar = async () => {
+    setError("");
+    setNotice("");
+    setAvatarBusy(true);
+    try {
+      const res = await apiPost(`/api/bots/${encodeURIComponent(botId)}/avatar`, { remove: true });
+      setDetail(res);
+      setNotice(t("Saved"));
+      onChanged();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
   const saveSoul = async (e: React.FormEvent) => {
     e.preventDefault();
     await act(() => apiPost(`/api/bots/${encodeURIComponent(botId)}/soul`, { content: soul }), t("Saved"));
@@ -205,12 +252,39 @@ export function BotPanel({ botId, initialTab, onClose, onChanged, onDeleted }: P
     <div className="bot-panel" data-bot-panel={botId}>
       <div className="panel-head">
         <div className="bot-panel-title">
+          <BotAvatar bot={{ id: botId, name: detail?.bot?.name || botId, avatar_url: detail?.bot?.avatar_url }} size={22} />
           <strong>{detail?.bot?.name || botId}</strong> <span className="muted small">{botId}</span>
         </div>
         <button className="ghost" onClick={onClose}>
           {t("Back to chat")}
         </button>
       </div>
+      {detail ? (
+        <div className="bot-avatar-editor">
+          <BotAvatar bot={detail.bot || { id: botId, name: botId }} size={64} />
+          <div className="bot-avatar-editor-actions">
+            <label className="bot-avatar-upload">
+              {t("Upload avatar")}
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                aria-label={t("Upload avatar")}
+                disabled={avatarBusy}
+                onChange={(e) => void uploadAvatar(e)}
+              />
+            </label>
+            <button
+              type="button"
+              className="ghost"
+              disabled={avatarBusy || !detail.bot?.has_avatar}
+              onClick={() => void removeAvatar()}
+            >
+              {t("Remove avatar")}
+            </button>
+            {avatarBusy ? <span className="muted small">{t("Loading…")}</span> : null}
+          </div>
+        </div>
+      ) : null}
       <div className="bot-tabs">
         {TABS.map((name) => (
           <button

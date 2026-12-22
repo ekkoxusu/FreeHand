@@ -39,7 +39,7 @@ from freehand import (__version__, a2a, agui, attachments, bots, connections, ex
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.html_preview import HTML_FILES, HTMLPreviews
 from freehand.runtime import auth, providers
-from freehand.runtime.agent import plan_signs
+from freehand.runtime.agent import image_mime, plan_signs
 
 WEB = Path(__file__).resolve().parent / "web"
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -385,7 +385,16 @@ class Hub:
         if scope.startswith("/api/sessions/") and scope.endswith("/") and path.startswith(scope):
             # A ticket that ends up in a copied image URL must not read the whole session.
             return path[len(scope):].split("/", 1)[0] in TICKET_ROUTES
+        if re.fullmatch(r"/api/bots/[A-Za-z0-9-]+/avatar", scope):
+            return path == scope
         return False
+
+    def avatar_url(self, bot_id: str) -> str | None:
+        info = bots.avatar_info(bot_id)
+        if info is None:
+            return None
+        ticket = self.issue_ticket(f"/api/bots/{bot_id}/avatar")
+        return f"/api/bots/{bot_id}/avatar?ticket={ticket}&v={info['version']}"
 
     def busy(self) -> bool:
         with self.lock:
@@ -587,10 +596,12 @@ class Hub:
                 ws = str(bots.workspace(b))
             except Exception:  # noqa: BLE001
                 ws = str(b.get("workspace") or "")
+            avatar_url = self.avatar_url(b["id"]) if b.get("has_avatar") else None
             bot_rows.append({"id": b["id"], "name": b.get("name") or b["id"],
                              "description": b.get("description") or "", "enabled": b.get("enabled", True),
                              "workspace": ws, "unread": self.a2a.unread_count(b["id"]),
                              "sessions": live, "count": len(live),
+                             "has_avatar": avatar_url is not None, "avatar_url": avatar_url,
                              "schedules": len(schedules.list_schedules(b["id"]))})
         return {"version": __version__, "message_modes": ["steer", "queue"],
                 "bots": bot_rows,
@@ -872,12 +883,17 @@ class Hub:
         return found
 
     def bot_summary(self, b: dict[str, Any]) -> dict[str, Any]:
+        avatar_url = b["avatar_url"] if "avatar_url" in b else (
+            self.avatar_url(b["id"]) if b.get("has_avatar") else None)
         return {"id": b["id"], "name": b.get("name") or b["id"], "description": b.get("description") or "",
                 "enabled": b.get("enabled", True), "model": b.get("model"), "provider": b.get("provider"),
-                "unread": self.a2a.unread_count(b["id"]), "skills": bots.skills(b["id"])}
+                "unread": self.a2a.unread_count(b["id"]), "skills": bots.skills(b["id"]),
+                "has_avatar": avatar_url is not None, "avatar_url": avatar_url}
 
     def bot_detail(self, bot_id: str) -> dict[str, Any]:
         b = bots.get_bot(bot_id)
+        avatar_url = self.avatar_url(bot_id) if b.get("has_avatar") else None
+        b = {**b, "has_avatar": avatar_url is not None, "avatar_url": avatar_url}
         settings = session.load_settings()
         try:
             workspace = str(bots.workspace(b))
@@ -968,6 +984,27 @@ def unexpected(exc: Exception) -> dict[str, Any]:
     return {"error": "Something went wrong in Freehand's local service. Try again; if it happens again, Service "
                      "health in Settings has diagnostics to copy.",
             "detail": f"{exc.__class__.__name__}: {exc}"[:2000], "code": "error"}
+
+
+
+def _avatar_payload(data: dict[str, Any]) -> bytes:
+    raw = data.get("data")
+    if not isinstance(raw, str) or not raw.strip():
+        raise ApiError(400, "Avatar data must be base64-encoded.")
+    if raw.startswith("data:"):
+        header, sep, rest = raw.partition(",")
+        if not sep or ";base64" not in header:
+            raise ApiError(400, "Avatar data URL must be base64-encoded.")
+        raw = rest
+    try:
+        blob = base64.b64decode("".join(raw.split()), validate=True)
+    except (binascii.Error, ValueError):
+        raise ApiError(400, "Avatar data is not valid base64.") from None
+    if len(blob) > bots.AVATAR_MAX_BYTES:
+        raise ApiError(413, "Avatar is too large (max 2 MB).")
+    if not image_mime(blob):
+        raise ApiError(400, "Avatar must be a PNG, JPEG, WEBP or GIF image.")
+    return blob
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1110,7 +1147,8 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "ticket"]:
             scope = str(query.get("scope") or "")
             if not (scope == "/api/workbench/bootstrap.js"
-                    or re.fullmatch(r"/api/sessions/[A-Za-z0-9_.-]+/", scope)):
+                    or re.fullmatch(r"/api/sessions/[A-Za-z0-9_.-]+/", scope)
+                    or re.fullmatch(r"/api/bots/[A-Za-z0-9-]+/avatar", scope)):
                 raise ApiError(400, "That scope cannot receive a ticket.")
             self.json({"ticket": hub.issue_ticket(scope, str(query.get("held") or "")), "expires_in": TICKET_TTL_S})
         elif parts == ["api", "workbench", "bootstrap.js"]:
@@ -1168,6 +1206,12 @@ class Handler(BaseHTTPRequestHandler):
             self.json({"bots": [hub.bot_summary(b) for b in bots.list_bots()]})
         elif len(parts) == 3 and parts[:2] == ["api", "bots"]:
             self.json(hub.bot_detail(parts[2]))
+        elif len(parts) == 4 and parts[:2] == ["api", "bots"] and parts[3] == "avatar":
+            bots.get_bot(parts[2])
+            info = bots.avatar_info(parts[2])
+            if info is None:
+                raise ApiError(404, "This bot has no avatar.")
+            self.reply(200, info["data"], info["mime"])
         elif len(parts) == 4 and parts[:2] == ["api", "bots"] and parts[3] == "schedules":
             bots.get_bot(parts[2])
             self.json({"schedules": schedules.list_schedules(parts[2]), "runs": schedules.runs(parts[2], limit=200)})
@@ -1433,6 +1477,13 @@ class Handler(BaseHTTPRequestHandler):
             if action == "delete":
                 bots.delete_bot(bot_id)
                 return {"ok": True}
+            if action == "avatar":
+                bots.get_bot(bot_id)
+                if data.get("remove"):
+                    bots.remove_avatar(bot_id)
+                else:
+                    bots.save_avatar(bot_id, _avatar_payload(data))
+                return hub.bot_detail(bot_id)
             if action == "soul":
                 bots.get_bot(bot_id)
                 bots.write_soul(bot_id, str(data.get("content") or ""))

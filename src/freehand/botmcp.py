@@ -93,7 +93,8 @@ def call_tool(name: str, args: dict[str, Any]) -> str:
         data = get("/api/bots")
         rows = [{"id": b.get("id"), "name": b.get("name"), "description": b.get("description"),
                  "skills": b.get("skills") or [], "enabled": b.get("enabled", True),
-                 "unread": b.get("unread", 0)} for b in data.get("bots", [])]
+                 "unread": b.get("unread", 0), "has_avatar": bool(b.get("has_avatar"))}
+                for b in data.get("bots", [])]
         return _json(rows)
     if name == "get_bot":
         detail = get(f"/api/bots/{quote(str(args.get('id') or ''))}")

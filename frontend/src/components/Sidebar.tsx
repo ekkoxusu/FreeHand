@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost, errorText } from "../api";
 import { useI18n } from "../i18n";
 import { Modal } from "./Modal";
+import { BotAvatar } from "./BotAvatar";
 
 interface Props {
   overview: any;
@@ -326,6 +327,7 @@ export function Sidebar({
               }}
               title={b.description || b.id}
             >
+              <BotAvatar bot={b} />
               <span className="bot-row-name">{b.name || b.id}</span>
               <span className="bot-row-id">{b.id}</span>
               {b.unread ? (
@@ -339,7 +341,10 @@ export function Sidebar({
         {active ? (
           <div className="sidebar-section bot-nav" data-active-bot={active.id}>
             <div className="bot-nav-title">
-              {active.name || active.id} <span className="muted small">{active.id}</span>
+              <BotAvatar bot={active} size={22} />
+              <span>
+                {active.name || active.id} <span className="muted small">{active.id}</span>
+              </span>
             </div>
             <div className="bot-nav-actions">
               <button className="mini-btn" onClick={() => onOpenBot(active.id, "schedules")}>
