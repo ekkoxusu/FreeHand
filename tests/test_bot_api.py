@@ -10,7 +10,8 @@ import urllib.request
 import pytest
 
 from fake_providers import FakeChat
-from freehand import server, session
+from freehand import bots, schedules, server, session
+from freehand.control import history
 from freehand.runtime import auth
 
 
@@ -247,3 +248,95 @@ def test_state_overview_lists_bots_with_sessions_and_unread(tmp_path, client):
     assert [s["id"] for s in alpha["sessions"]] == [sid]
     assert alpha["sessions"][0]["bot"] == "alpha"
     assert "unread" in alpha and "schedules" in alpha
+
+
+def _fake_model(tmp_path, isolated_home, script):
+    srv = FakeChat(script)
+    isolated_home.mkdir(parents=True, exist_ok=True)
+    (isolated_home / "config.json").write_text(json.dumps({
+        "provider": "openai-chat", "model": "fake", "api_base": srv.url + "/v1",
+        "auth": "api_key", "api_key_env": "TEST_KEY"}))
+    (isolated_home / "auth.json").write_text(json.dumps({"api_keys": {"TEST_KEY": "k"}}))
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
+    httpd, hub = server.make_server(work, 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return srv, httpd, hub
+
+
+def _request(base, token, path, body=None, timeout=20):
+    headers = {"Authorization": f"Bearer {token}"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode(),
+                                 headers=headers, method="GET" if body is None else "POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+        return exc.code, json.loads(raw) if raw.startswith(b"{") else {"text": raw.decode()}
+
+
+def test_schedule_run_with_fake_model_records_ok_and_keeps_the_reply(tmp_path, isolated_home):
+    srv, httpd, hub = _fake_model(tmp_path, isolated_home, [{"content": "TICK"}])
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        bots.create_bot("acc-b")
+        schedules.add_schedule("acc-b", "tick", at="2026-01-01T09:00:00", prompt="TICK")
+        status, ran = _request(base, hub.token, "/api/bots/acc-b/schedules/tick/run", {})
+        assert status == 200 and ran["status"] == "started"
+        assert hub.scheduler.wait_idle()
+        runs = schedules.runs("acc-b")
+        assert len(runs) == 1
+        assert runs[0]["status"] == "ok" and runs[0]["error"] == ""
+        sid = runs[0]["session_id"]
+        assert sid
+        hist = history(session.sessions_dir() / sid)
+        assert any(h["type"] == "assistant" and "TICK" in str(h.get("text", "")) for h in hist)
+        assert srv.requests
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        srv.close()
+
+
+def test_call_bot_returns_final_text_without_an_explicit_reply_tool(tmp_path, isolated_home):
+    srv, httpd, hub = _fake_model(tmp_path, isolated_home, [{"content": "FINAL ANSWER"}])
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        bots.create_bot("caller")
+        bots.create_bot("worker")
+        status, result = _request(base, hub.token, "/api/a2a/call",
+                                  {"from": "caller", "to": "worker", "task": "say hi", "timeout_s": 2}, timeout=20)
+        assert status == 200
+        assert result["status"] == "ok" and result["reply"] == "FINAL ANSWER"
+        assert srv.requests
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        srv.close()
+
+
+def test_async_ask_auto_replies_with_the_final_text(tmp_path, isolated_home):
+    srv, httpd, hub = _fake_model(tmp_path, isolated_home, [{"content": "AUTO REPLY"}, {"content": "noted"}])
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        bots.create_bot("alpha")
+        bots.create_bot("beta")
+        status, sent = _request(base, hub.token, "/api/a2a/send",
+                                {"from": "alpha", "to": "beta", "type": "ask", "subject": "Q", "body": "hello"})
+        assert status == 200
+        assert hub.a2a.wait_idle(timeout=10)
+        status, thread = _request(base, hub.token, f"/api/bots/alpha/threads/{sent['thread_id']}")
+        assert status == 200
+        replies = [m for m in thread["messages"] if m["type"] == "reply"]
+        assert len(replies) == 1
+        assert replies[0]["from"] == "beta" and replies[0]["to"] == "alpha"
+        assert replies[0]["body"] == "AUTO REPLY" and replies[0]["status"] == "done"
+        assert [m["status"] for m in thread["messages"] if m["type"] == "ask"] == ["done"]
+        assert len(srv.requests) >= 2          # beta answered, then alpha was woken with the reply
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        srv.close()

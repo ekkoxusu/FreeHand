@@ -331,6 +331,7 @@ class Hub:
         self.wire_controller(c)
         if c.busy:
             raise RuntimeError("the session is busy with another turn")
+        before = c.last_turn
         c.send(text)
         if c.worker is not None:
             c.worker.join(timeout)
@@ -338,11 +339,14 @@ class Hub:
                 c.interrupt()
                 c.worker.join(5)
                 return "timeout", f"run timed out after {timeout:g}s", ""
-        hist = history(c.dir)
-        last_end = next((h for h in reversed(hist) if h.get("type") == "turn_end"), None)
-        status = (last_end or {}).get("status") or "error"
+        # turn_end is only an emitted event, never a journal record; Controller records the finished turn here.
+        last = c.last_turn
+        if last is None or last is before:
+            return "failed", "error", ""
+        status = str(last.get("status") or "error")
         if status not in ("replied", "done"):
-            return "failed", str((last_end or {}).get("summary") or status), ""
+            return "failed", status, ""
+        hist = history(c.dir)
         replies = [h.get("text") or "" for h in hist if h.get("type") == "assistant" and h.get("text")]
         return "ok", "", replies[-1] if replies else ""
 
