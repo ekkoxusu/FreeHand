@@ -91,3 +91,31 @@ export async function copyText(text: string): Promise<void> {
     throw new Error("Could not reach the clipboard");
   }
 }
+
+export function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error || new Error("Could not read file"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export async function readBlobAsBase64(blob: Blob): Promise<string> {
+  const dataUrl = await readBlobAsDataUrl(blob);
+  return dataUrl.split(",", 2)[1] || "";
+}
+
+export function readFileAsText(blob: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error || new Error("Could not read file"));
+    reader.readAsText(blob);
+  });
+}
+
+export async function downloadSessionExport(sessionId: string, format: "html" | "md"): Promise<void> {
+  const blob = await apiBlob(`/api/sessions/${encodeURIComponent(sessionId)}/export?format=${format}`);
+  saveBlob(blob, `su-${sessionId}.${format}`);
+}

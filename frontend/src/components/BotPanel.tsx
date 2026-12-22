@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { apiGet, apiPost, errorText } from "../api";
+import { apiGet, apiPost, errorText, readBlobAsDataUrl } from "../api";
 import { useI18n } from "../i18n";
 import { BotAvatar } from "./BotAvatar";
 
@@ -141,12 +141,7 @@ export function BotPanel({ botId, initialTab, onClose, onChanged, onDeleted }: P
     }
     setAvatarBusy(true);
     try {
-      const data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(file);
-      });
+      const data = await readBlobAsDataUrl(file);
       const res = await apiPost(`/api/bots/${encodeURIComponent(botId)}/avatar`, { data, name: file.name });
       setDetail(res);
       setNotice(t("Saved"));

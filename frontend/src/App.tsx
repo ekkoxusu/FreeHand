@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { apiGet, apiPost, bootstrapToken, ApiClientError, errorText } from "./api";
+import { apiGet, apiPost, bootstrapToken, ApiClientError, downloadSessionExport, errorText } from "./api";
 import { Sidebar } from "./components/Sidebar";
 import { Chat } from "./components/Chat";
 import { SettingsPanel } from "./components/Settings";
@@ -477,17 +477,7 @@ function AppInner() {
         }}
         onExport={async (id, format) => {
           try {
-            const blob = await (await fetch(`/api/sessions/${encodeURIComponent(id)}/export?format=${format}`, {
-              headers: { Authorization: `Bearer ${localStorage.getItem("freehand.token") || ""}` },
-            })).blob();
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = `su-${id}.${format}`;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            await downloadSessionExport(id, format);
           } catch (e) {
             setError(errorText(e));
           }
