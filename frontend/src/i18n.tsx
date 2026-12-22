@@ -3,7 +3,11 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 export type Lang = "en" | "zh";
 
 const zh: Record<string, string> = {
-  "FreeHand": "FreeHand",
+  "Su": "Su",
+  "Replay intro animation": "重播开屏动画",
+  "Collapse sidebar": "收起侧边栏",
+  "Expand sidebar": "展开侧边栏",
+  "Split workbench": "分栏工作台",
   "Settings": "设置",
   "Close settings": "关闭设置",
   "Back to chat": "返回对话",
@@ -128,7 +132,7 @@ const zh: Record<string, string> = {
   "No conversation selected": "未选择会话",
   "Choose a conversation, or start a new one.": "选择左侧对话，或新建一个对话开始。",
   "Start a new conversation": "开始新对话",
-  "Give the model a freehand.": "让模型放手去做。",
+  "Give the model a freehand.": "把想法交给 Su。",
   "Your model. Your files. Room to get things done.": "用你选择的模型，在你的文件里，把想法变成成果。",
   "What do you want to work on?": "想做点什么？",
   "Model": "模型",
@@ -325,8 +329,8 @@ const zh: Record<string, string> = {
   "Input": "输入",
   "Output": "输出",
   "No sessions yet": "还没有会话",
-  "Workspaces are folders Freehand made so a conversation could work apart from your checkout.":
-    "工作空间是 Freehand 创建的文件夹，让会话可以独立于检出的仓库工作。",
+  "Workspaces are folders Su made so a conversation could work apart from your checkout.":
+    "工作空间是 Su 创建的文件夹，让会话可以独立于检出的仓库工作。",
   "No managed workspaces yet.": "暂无托管工作空间。",
   "Size": "大小",
   "Owners": "所属会话",
@@ -542,7 +546,7 @@ const zh: Record<string, string> = {
   "Undo those changes": "撤销这些改动",
   "Up to date": "已是最新",
   "Use": "使用",
-  "Use a different local development port, not FreeHand's own service. Example: http://localhost:3000": "请使用其他的本地开发端口，而非 FreeHand 自己的服务。例如：http://localhost:3000",
+  "Use a different local development port, not Su's own service. Example: http://localhost:3000": "请使用其他的本地开发端口，而非 Su 自己的服务。例如：http://localhost:3000",
   "Working in another window": "正在另一个窗口工作",
   "Worktree": "工作树",
   "Write a commit message.": "请填写提交说明。",
@@ -579,7 +583,7 @@ const zh: Record<string, string> = {
   "@ mentions a file, / lists commands, ! runs a command in your own shell": "@ 引用文件，/ 调出命令，! 在你自己的 shell 运行命令",
   "Change model and reasoning effort": "切换模型与推理强度",
   "Full auto (Turbo)": "全自动放行 (Turbo)",
-  "FreeHand runs every tool automatically; there is no per-call approval.": "FreeHand 的工具默认自动执行，没有逐条审批。",
+  "Su runs every tool automatically; there is no per-call approval.": "Su 的工具默认自动执行，没有逐条审批。",
   "Usage details": "用量详情",
   "No usage yet": "暂无用量",
   "Latest call": "本轮最新调用",

@@ -1117,7 +1117,7 @@ export function Chat({
   const exportSession = async (fmt: "html" | "md") => {
     try {
       const blob = await apiBlob(`/api/sessions/${encodeURIComponent(sessionId)}/export?format=${fmt}`);
-      saveBlob(blob, `freehand-${sessionId}.${fmt}`);
+      saveBlob(blob, `su-${sessionId}.${fmt}`);
     } catch (e) {
       setError(errorText(e));
     }
@@ -1722,7 +1722,7 @@ export function Chat({
     : mac
       ? t("Enter sends · ⌘Enter queues · Shift+Enter new line")
       : t("Enter sends · Ctrl+Enter queues · Shift+Enter new line");
-  const autoNote = t("FreeHand runs every tool automatically; there is no per-call approval.");
+  const autoNote = t("Su runs every tool automatically; there is no per-call approval.");
   const micLabel = !dictation.supported
     ? t("Voice input is not supported in this browser")
     : dictation.listening

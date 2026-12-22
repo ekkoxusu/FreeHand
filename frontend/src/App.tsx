@@ -92,7 +92,7 @@ function AppInner() {
   const [workbenchSplitOpen, setWorkbenchSplitOpen] = useState(false);
   const [workbenchWidth, setWorkbenchWidth] = useState<number>(42);
   const [draggingSplit, setDraggingSplit] = useState(false);
-  const [splashRunId] = useState(0);
+  const [splashRunId, setSplashRunId] = useState(0);
   const splitRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -546,6 +546,7 @@ function AppInner() {
               void refreshOverview();
               void refreshSettings();
             }}
+            onReplaySplash={() => setSplashRunId((n) => n + 1)}
           />
         ) : view === "workbench" ? (
           <WorkbenchPanel

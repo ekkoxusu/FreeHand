@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { apiGet, apiPost, errorText } from "../api";
 import { useI18n, type Lang } from "../i18n";
 import { Modal } from "./Modal";
+import { SuLogo } from "./SuLogo";
 
 interface Props {
   onClose: () => void;
@@ -10,6 +11,7 @@ interface Props {
   lang: Lang;
   settingsValues?: any;
   onSettingsChange?: () => void;
+  onReplaySplash?: () => void;
 }
 
 type Tab = "general" | "models" | "appearance" | "mcp" | "skills" | "usage" | "workspaces" | "trash" | "about";
@@ -103,6 +105,7 @@ export function SettingsPanel({
   lang,
   settingsValues,
   onSettingsChange,
+  onReplaySplash,
 }: Props) {
   const { t, setLang } = useI18n();
   const [tab, setTab] = useState<Tab>("general");
@@ -1095,7 +1098,7 @@ export function SettingsPanel({
           {tab === "trash" ? <TrashTab onError={setError} onChanged={onSettingsChange} /> : null}
 
           {tab === "about" ? (
-            <AboutTab data={data} onCopy={copy} onError={setError} />
+            <AboutTab data={data} onCopy={copy} onError={setError} onReplaySplash={onReplaySplash} />
           ) : null}
         </div>
       </div>
@@ -1394,7 +1397,7 @@ function WorkspacesTab({ onError }: { onError: (s: string) => void }) {
     <>
       <h3>{t("Workspaces")}</h3>
       <p className="muted small">
-        {t("Workspaces are folders Freehand made so a conversation could work apart from your checkout.")}
+        {t("Workspaces are folders Su made so a conversation could work apart from your checkout.")}
       </p>
       {!data ? (
         <div className="muted">{t("Loading…")}</div>
@@ -1484,10 +1487,12 @@ function AboutTab({
   data,
   onCopy,
   onError,
+  onReplaySplash,
 }: {
   data: any;
   onCopy: (s: string) => void;
   onError: (s: string) => void;
+  onReplaySplash?: () => void;
 }) {
   const { t } = useI18n();
   const [health, setHealth] = useState<any>(null);
@@ -1508,11 +1513,16 @@ function AboutTab({
   return (
     <>
       <div className="about-hero">
-        <img src="/favicon.svg" alt="" width={44} height={44} />
+        <SuLogo size={32} />
         <div>
-          <b>FreeHand {data?.version || "—"}</b>
+          <b>Su {data?.version || "—"}</b>
           <div className="muted small">{t("One loop, one bash tool, and a transcript the model edits itself.")}</div>
         </div>
+        {onReplaySplash ? (
+          <button className="ghost small" style={{ marginLeft: "auto" }} onClick={onReplaySplash}>
+            {t("Replay intro animation")}
+          </button>
+        ) : null}
       </div>
       <h3>{t("Service health")}</h3>
       {health ? (

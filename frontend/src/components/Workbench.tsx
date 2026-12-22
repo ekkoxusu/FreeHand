@@ -1149,7 +1149,7 @@ function PreviewTab({ sessionId }: { sessionId: string }) {
         u.password ||
         u.port === location.port
       ) {
-        throw new Error(t("Use a different local development port, not FreeHand's own service. Example: http://localhost:3000"));
+        throw new Error(t("Use a different local development port, not Su's own service. Example: http://localhost:3000"));
       }
       setAddress(typed);
       // Cookies are host-scoped, not port-scoped: keep this app's cookie off the development server.
