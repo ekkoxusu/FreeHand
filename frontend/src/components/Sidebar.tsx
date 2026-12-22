@@ -3,11 +3,14 @@ import { apiGet, apiPost, errorText } from "../api";
 import { useI18n } from "../i18n";
 import { Modal } from "./Modal";
 import { BotAvatar } from "./BotAvatar";
+import { SuLogo } from "./SuLogo";
 
 interface Props {
   overview: any;
   activeId: string | null;
   activeBot: string;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
   onSelect: (id: string) => void;
   onSelectBot: (id: string) => void;
   onNew: (cwd?: string | null) => void;
@@ -24,7 +27,7 @@ interface Props {
 
 const NEW_SOUL = `# Bot
 
-You are a helpful Freehand bot.
+You are a helpful Su bot.
 
 ## Memory
 - Keep durable facts in MEMORY.md; use memory_write and memory_search.
@@ -40,6 +43,8 @@ export function Sidebar({
   overview,
   activeId,
   activeBot,
+  collapsed = false,
+  onToggleCollapse,
   onSelect,
   onSelectBot,
   onNew,
@@ -270,8 +275,8 @@ export function Sidebar({
   const body = (
     <div className="sidebar-inner">
       <div className="brand">
-        <span className="brand-mark">F</span>
-        <span className="brand-name">FreeHand</span>
+        <SuLogo size={22} anchor="sidebar" />
+        <span style={{ flex: 1 }} />
         <button
           className="icon-btn small-text"
           title={t("Language")}
@@ -282,6 +287,16 @@ export function Sidebar({
         <button className="icon-btn" title={t("Refresh")} onClick={onRefresh}>
           ↻
         </button>
+        {onToggleCollapse ? (
+          <button
+            className="icon-btn"
+            title={t("Collapse sidebar")}
+            aria-label={t("Collapse sidebar")}
+            onClick={onToggleCollapse}
+          >
+            ⟨
+          </button>
+        ) : null}
       </div>
       <button
         className="new-chat-btn"
@@ -430,7 +445,7 @@ export function Sidebar({
       <button className="mobile-menu-btn" onClick={() => setMobileOpen((v) => !v)} aria-label="Menu">
         ☰
       </button>
-      <aside className={`sidebar ${mobileOpen ? "mobile-open" : ""}`}>{body}</aside>
+      <aside className={`sidebar ${mobileOpen ? "mobile-open" : ""} ${collapsed ? "collapsed" : ""}`}>{body}</aside>
       {mobileOpen ? <div className="sidebar-backdrop" onClick={() => setMobileOpen(false)} /> : null}
       {newBotOpen ? (
         <Modal title={t("New bot")} onClose={() => setNewBotOpen(false)}>
