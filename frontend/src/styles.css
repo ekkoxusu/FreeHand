@@ -42,8 +42,8 @@
   --border-strong: rgba(20, 20, 22, 0.15);
   --text: #141416;
   --text-dim: #6e6e77;
-  --accent: #141416;
-  --accent-strong: #27272a;
+  --accent: #1f2024;
+  --accent-strong: #32343b;
   --accent-text: #ffffff;
   --glow-start: #c97b36;
   --glow-end: #d97757;
@@ -194,10 +194,12 @@ body {
   line-height: 1.55;
 }
 
-button:not(.jsonrender-card *),
-input:not(.jsonrender-card *),
-select:not(.jsonrender-card *),
-textarea:not(.jsonrender-card *) {
+:where(
+  button:not(.jsonrender-card *),
+  input:not(.jsonrender-card *),
+  select:not(.jsonrender-card *),
+  textarea:not(.jsonrender-card *)
+) {
   font: inherit;
   color: inherit;
 }
