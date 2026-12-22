@@ -7,11 +7,11 @@
       <stop offset="100%" stop-color="#c97b36" />
     </linearGradient>
   </defs>
-  <rect x="16" y="16" width="480" height="480" rx="112" fill="#fafafa" stroke="#e4e4e7" stroke-width="14" />
-  <g transform="translate(36 120) scale(2.44)" fill="none" stroke="url(#su-ink)" stroke-linecap="round" stroke-linejoin="round">
-    <path stroke-width="6.6" d="M 76 26 C 66 15, 42 14, 34 28 C 27 40, 40 48, 56 52 C 72 56, 80 66, 70 78 C 58 91, 31 88, 24 76 C 19 67, 32 61, 47 64 C 66 68, 86 58, 96 42 C 93 58, 90 74, 98 81 C 106 88, 121 79, 130 61 C 134 53, 136 45, 138 40 C 135 56, 133 73, 141 80 C 148 86, 159 78, 166 66" />
-    <path stroke-width="9.2" opacity="0.92" d="M 34 28 C 28 39, 41 48, 56 52 C 69 55, 77 63, 72 75" />
-    <path stroke-width="9.2" opacity="0.92" d="M 96 42 C 93 58, 90 74, 98 81" />
-    <path stroke-width="9.2" opacity="0.92" d="M 138 40 C 135 56, 133 73, 141 80" />
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="#fafafa" stroke="#d4d4d8" stroke-width="18" />
+  <g transform="translate(26 112) scale(2.55)" fill="none" stroke="url(#su-ink)" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke-width="8.6" d="M 76 26 C 66 15, 42 14, 34 28 C 27 40, 40 48, 56 52 C 72 56, 80 66, 70 78 C 58 91, 31 88, 24 76 C 19 67, 32 61, 47 64 C 66 68, 86 58, 96 42 C 93 58, 90 74, 98 81 C 106 88, 121 79, 130 61 C 134 53, 136 45, 138 40 C 135 56, 133 73, 141 80 C 148 86, 159 78, 166 66" />
+    <path stroke-width="11.2" opacity="0.95" d="M 34 28 C 28 39, 41 48, 56 52 C 69 55, 77 63, 72 75" />
+    <path stroke-width="11.2" opacity="0.95" d="M 96 42 C 93 58, 90 74, 98 81" />
+    <path stroke-width="11.2" opacity="0.95" d="M 138 40 C 135 56, 133 73, 141 80" />
   </g>
 </svg>
