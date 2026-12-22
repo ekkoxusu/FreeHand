@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   apiBlob,
   apiGet,
@@ -28,7 +28,7 @@ import {
   finishLatestToolByName,
   finishToolByCallId,
   formatDuration,
-  parseArgs,
+  groupTurns,
   mapHistory,
   parseArgs,
   splitSentFiles,
@@ -36,6 +36,7 @@ import {
   withFiles,
   type FileRef,
   type Item,
+  type ThinkingSummary,
 } from "../chat/timeline";
 import { streamAguiRun, subscribeSessionEvents } from "../chat/stream";
 
@@ -135,6 +136,57 @@ function StopIcon() {
     <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
       <rect x="5" y="5" width="10" height="10" rx="1.8" fill="currentColor" />
     </svg>
+  );
+}
+
+function ThinkingBlock({
+  thinking,
+  active,
+  showThinking,
+}: {
+  thinking: ThinkingSummary;
+  active: boolean;
+  showThinking: string;
+}) {
+  const { t } = useI18n();
+  const live = active || thinking.streaming;
+  const [open, setOpen] = useState(() => showThinking === "full" && live);
+  const wasLive = useRef(live);
+  const bodyId = useId();
+  useEffect(() => {
+    if (!wasLive.current && live) {
+      if (showThinking === "full") setOpen(true);
+    } else if (wasLive.current && !live) {
+      setOpen(false);
+    }
+    wasLive.current = live;
+  }, [live, showThinking]);
+  if (showThinking === "off") return null;
+  return (
+    <section className="reasoning">
+      <button
+        type="button"
+        className="reasoning-toggle"
+        aria-expanded={open}
+        aria-controls={bodyId}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="reasoning-chevron" aria-hidden="true">
+          {open ? "▾" : "▸"}
+        </span>
+        <span>{thinking.streaming ? t("Thinking…") : t("Thinking")}</span>
+      </button>
+      <div id={bodyId} className="reasoning-body" hidden={!open}>
+        {thinking.segments.map((segment, i) => (
+          <pre className="reasoning-step" key={i}>
+            {segment}
+          </pre>
+        ))}
+        {thinking.streaming && !thinking.segments.length ? (
+          <span className="muted small">{t("Thinking…")}</span>
+        ) : null}
+      </div>
+    </section>
   );
 }
 
@@ -634,7 +686,7 @@ export function Chat({
           const type = ev.type;
           if (type === "TEXT_MESSAGE_START") {
             openTextId = ev.messageId;
-            setItems((prev) => appendAssistantDelta(prev, ev.messageId, ""));
+            setItems((prev) => closeReasoningStream(appendAssistantDelta(prev, ev.messageId, "")));
           } else if (type === "TEXT_MESSAGE_CONTENT") {
             const id = ev.messageId || openTextId;
             if (!id) return;
@@ -655,7 +707,9 @@ export function Chat({
             setItems((prev) => closeReasoningStream(prev));
             if (type === "REASONING_END") openReasoningId = null;
           } else if (type === "TOOL_CALL_START") {
-            setItems((prev) => startToolItem(prev, { callId: ev.toolCallId, name: String(ev.toolCallName || "tool") }));
+            setItems((prev) =>
+              closeReasoningStream(startToolItem(prev, { callId: ev.toolCallId, name: String(ev.toolCallName || "tool") })),
+            );
           } else if (type === "TOOL_CALL_ARGS") {
             setItems((prev) => appendToolArgs(prev, ev.toolCallId, String(ev.delta || "")));
           } else if (type === "TOOL_CALL_END") {
@@ -1330,18 +1384,6 @@ export function Chat({
         </div>
       );
     }
-    if (it.kind === "reasoning") {
-      if (showThinking === "off") return null;
-      return (
-        <details className="reasoning" key={it.id} open={showThinking === "full" && !it.streaming}>
-          <summary>
-            {t("Thinking")}
-            {it.streaming ? ` · ${t("running…")}` : ""}
-          </summary>
-          <pre>{it.text}</pre>
-        </details>
-      );
-    }
     if (it.kind === "error") {
       return (
         <div className="msg error-box" key={it.id}>
@@ -1381,6 +1423,7 @@ export function Chat({
   };
 
   const busy = running || Boolean(state?.busy);
+  const turns = groupTurns(items);
   const efforts: string[] = Array.isArray(state?.efforts) && state.efforts.length ? state.efforts : ["low", "medium", "high"];
   const queue: any[] = Array.isArray(state?.queued_messages) ? state.queued_messages : [];
   const serviceLabel = state?.service || state?.account || "";
@@ -1634,7 +1677,19 @@ export function Chat({
             </div>
           </div>
         ) : null}
-        {items.map(renderItem)}
+        {turns.map((turn, index) => (
+          <div className="turn-block" key={turn.key}>
+            {turn.user ? renderUser(turn.user) : null}
+            {turn.thinking ? (
+              <ThinkingBlock
+                thinking={turn.thinking}
+                active={busy && index === turns.length - 1}
+                showThinking={showThinking}
+              />
+            ) : null}
+            {turn.body.map(renderItem)}
+          </div>
+        ))}
         {busy && !items.some((it) => (it.kind === "assistant" || it.kind === "tool") && "streaming" in it && it.streaming) ? (
           <div className="working-line">
             <span className="spinner" /> {state?.stopping ? t("Stopping…") : t("Working")}

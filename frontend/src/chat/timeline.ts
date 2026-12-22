@@ -33,6 +33,46 @@ export interface FileRef {
   text?: string;
 }
 
+export interface ThinkingSummary {
+  id: string;
+  segments: string[];
+  streaming: boolean;
+}
+
+export interface TimelineTurn {
+  key: string;
+  user: Extract<Item, { kind: "user" }> | null;
+  thinking: ThinkingSummary | null;
+  body: Item[];
+}
+
+export function groupTurns(items: Item[]): TimelineTurn[] {
+  const turns: TimelineTurn[] = [];
+  let turn: TimelineTurn | null = null;
+  for (const it of items) {
+    if (it.kind === "user") {
+      turn = { key: `turn-${it.id}`, user: it, thinking: null, body: [] };
+      turns.push(turn);
+      continue;
+    }
+    if (!turn) {
+      turn = { key: `turn-${it.id}`, user: null, thinking: null, body: [] };
+      turns.push(turn);
+    }
+    if (it.kind === "reasoning") {
+      if (!turn.thinking) turn.thinking = { id: `think-${turn.key}`, segments: [], streaming: false };
+      if (it.text) turn.thinking.segments.push(it.text);
+      turn.thinking.streaming = turn.thinking.streaming || Boolean(it.streaming);
+    } else {
+      turn.body.push(it);
+    }
+  }
+  for (const t of turns) {
+    if (t.thinking && !t.thinking.segments.length && !t.thinking.streaming) t.thinking = null;
+  }
+  return turns;
+}
+
 export const IMAGE_ONLY_TEXT = "(see the image)";
 export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 

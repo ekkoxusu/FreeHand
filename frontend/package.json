@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "test": "node --test tests/*.test.mjs",
     "generate:jsonrender-prompt": "node scripts/generate-jsonrender-prompt.mjs"
   },
   "dependencies": {

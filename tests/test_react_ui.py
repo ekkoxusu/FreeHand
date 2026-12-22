@@ -12,6 +12,7 @@ import urllib.request
 import pytest
 
 import test_web_e2e as e2e
+from browser_ui import click
 from fake_providers import FakeChat
 from fakes import FakeResponses, call, say
 from freehand import server, session
@@ -1035,6 +1036,234 @@ def test_composer_folds_on_a_phone_and_speaks_the_page_language(tmp_path, isolat
         assert page.eval("document.querySelector('.metrics').getBoundingClientRect().top >= "
                          "document.querySelector('#composer .primary').getBoundingClientRect().bottom")
         assert page.eval("document.querySelector('.model-pill-name').getBoundingClientRect().width") > 60
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd)
+
+def test_reasoning_merges_into_a_single_thinking_block_and_survives_reload(tmp_path, isolated_home, page):
+    httpd, srv = _tool_session(tmp_path, isolated_home, page, [
+        {"reasoning": "Thought one", "content": "First progress.",
+         "tool_calls": [("bash", {"command": "echo one"})]},
+        {"reasoning": "Thought two", "content": "Second progress.",
+         "tool_calls": [("bash", {"command": "echo two"})]},
+        {"reasoning": "Thought three", "content": "Final answer."},
+    ])
+    try:
+        send_message(page, "please think")
+        page.wait_for("document.querySelectorAll('.msg.assistant').length === 3 && "
+                      "document.body.innerText.includes('Final answer.') && !document.querySelector('.working-line')",
+                      timeout=25)
+        assert page.eval("document.querySelectorAll('.turn-block').length") == 1
+        assert page.eval("document.querySelectorAll('.turn-block .reasoning').length") == 1
+        assert page.eval("[...document.querySelectorAll('.reasoning-step')].map(n => n.textContent)") == \
+            ["Thought one", "Thought two", "Thought three"]
+        # Collapsed by default once the answer is complete, with real button semantics.
+        assert page.eval("document.querySelector('.reasoning-toggle').tagName") == "BUTTON"
+        assert page.eval("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded')") == "false"
+        assert page.eval("document.querySelector('.reasoning-body').hidden") is True
+        assert page.eval("document.querySelector('.reasoning-body').id === "
+                         "document.querySelector('.reasoning-toggle').getAttribute('aria-controls')") is True
+        # Thinking stays inside the thinking block; the answer body has only user-facing text and tools.
+        assert page.eval("document.querySelector('.reasoning').textContent.includes('progress')") is False
+        assert page.eval("[...document.querySelectorAll('.msg.assistant')].every(n => "
+                         "!n.textContent.includes('Thought'))") is True
+        assert page.eval("[...document.querySelectorAll('.msg.assistant')].map(n => n.textContent.trim())") == \
+            ["First progress.", "Second progress.", "Final answer."]
+        assert page.eval("document.querySelectorAll('.tool-details').length") == 2
+        tool_text = page.eval("[...document.querySelectorAll('.tool-details')].map(n => n.textContent).join('\\n')")
+        assert "echo one" in tool_text and "echo two" in tool_text
+        children = page.eval("[...document.querySelector('.turn-block').children].map(n => n.className)")
+        assert children[0].startswith("msg user") and "reasoning" in children[1]
+        assert all("reasoning" not in name for name in children[2:])
+        assert any("msg assistant" in name for name in children[2:])
+
+        click(page, ".reasoning-toggle")
+        page.wait_for("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded') === 'true'")
+        assert page.eval("document.querySelector('.reasoning-body').hidden") is False
+        assert page.eval("document.querySelector('.reasoning-body').getBoundingClientRect().height") > 0
+        click(page, ".reasoning-toggle")
+        page.wait_for("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded') === 'false'")
+
+        # Reloading reads the same journal and still shows one block.
+        page.call("Page.reload")
+        page.wait_for("document.querySelectorAll('.reasoning').length === 1 && "
+                      "document.querySelectorAll('.msg.assistant').length === 3", timeout=15)
+        assert page.eval("[...document.querySelectorAll('.reasoning-step')].map(n => n.textContent)") == \
+            ["Thought one", "Thought two", "Thought three"]
+        assert page.eval("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded')") == "false"
+
+        # Both themes restyle the block, and the 390px layout does not overflow.
+        colors = page.eval("""(() => {
+          const root = document.documentElement;
+          const el = document.querySelector('.reasoning');
+          const light = getComputedStyle(el).backgroundColor;
+          root.setAttribute('data-theme', 'dark');
+          root.setAttribute('data-openui-theme', 'dark');
+          root.classList.add('dark');
+          const dark = getComputedStyle(el).backgroundColor;
+          root.setAttribute('data-theme', 'light');
+          root.setAttribute('data-openui-theme', 'light');
+          root.classList.remove('dark');
+          return [light, dark];
+        })()""")
+        assert colors[0] != colors[1]
+        page.set_viewport(390, 844)
+        page.wait_for("document.querySelector('.reasoning').getBoundingClientRect().width <= innerWidth")
+        box = page.eval("(() => { const r = document.querySelector('.reasoning').getBoundingClientRect();"
+                        " return [r.left, r.right, document.documentElement.scrollWidth, innerWidth]; })()")
+        assert 0 <= box[0] and box[1] <= box[3] + 1
+        assert box[2] <= box[3] + 1
+
+        # Chinese UI labels the block and keeps the same single block from history.
+        page.set_viewport(1280, 860)
+        page.eval("localStorage.setItem('freehand.appearance', JSON.stringify({language: 'zh'}))")
+        page.call("Page.reload")
+        page.wait_for("document.documentElement.lang === 'zh-CN' && "
+                      "document.querySelectorAll('.reasoning').length === 1", timeout=15)
+        assert "思考" in page.eval("document.querySelector('.reasoning-toggle').textContent")
+        assert page.eval("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded')") == "false"
+        click(page, ".reasoning-toggle")
+        page.wait_for("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded') === 'true'")
+        assert page.eval("document.querySelectorAll('.reasoning-step').length") == 3
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd, srv)
+
+
+def test_live_interleaved_reasoning_text_and_tools_keep_one_expanded_thinking_block(tmp_path, isolated_home, page):
+    httpd, hub, _ = open_session(tmp_path, page)
+    try:
+        page.eval(r"""(() => {
+          const realFetch = window.fetch.bind(window);
+          const enc = new TextEncoder();
+          window.__failHistory = false;
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input.url;
+            if (url === "/ag-ui") {
+              const stream = new ReadableStream({
+                async start(controller) {
+                  const send = (ev) => controller.enqueue(enc.encode("data: " + JSON.stringify(ev) + "\n\n"));
+                  send({type: "RUN_STARTED"});
+                  send({type: "REASONING_START", messageId: "rs1"});
+                  send({type: "REASONING_MESSAGE_START", messageId: "r1", role: "reasoning"});
+                  send({type: "REASONING_MESSAGE_CONTENT", messageId: "r1", delta: "First thought"});
+                  await new Promise((resolve) => { window.__gate1 = () => { window.__gate1 = null; resolve(); }; });
+                  send({type: "TEXT_MESSAGE_START", messageId: "t1", role: "assistant"});
+                  send({type: "TEXT_MESSAGE_CONTENT", messageId: "t1", delta: "Progress one."});
+                  send({type: "REASONING_MESSAGE_END", messageId: "r1"});
+                  send({type: "REASONING_END", messageId: "rs1"});
+                  send({type: "TEXT_MESSAGE_END", messageId: "t1"});
+                  send({type: "TOOL_CALL_START", toolCallId: "c1", toolCallName: "bash"});
+                  send({type: "TOOL_CALL_ARGS", toolCallId: "c1", delta: JSON.stringify({command: "echo one"})});
+                  send({type: "TOOL_CALL_END", toolCallId: "c1"});
+                  send({type: "REASONING_START", messageId: "rs2"});
+                  send({type: "REASONING_MESSAGE_START", messageId: "r2", role: "reasoning"});
+                  send({type: "REASONING_MESSAGE_CONTENT", messageId: "r2", delta: "Second thought"});
+                  await new Promise((resolve) => { window.__gate2 = () => { window.__gate2 = null; resolve(); }; });
+                  send({type: "REASONING_MESSAGE_END", messageId: "r2"});
+                  send({type: "REASONING_END", messageId: "rs2"});
+                  send({type: "TEXT_MESSAGE_START", messageId: "t2", role: "assistant"});
+                  send({type: "TEXT_MESSAGE_CONTENT", messageId: "t2", delta: "Final answer."});
+                  send({type: "TEXT_MESSAGE_END", messageId: "t2"});
+                  send({type: "RUN_FINISHED"});
+                  controller.close();
+                }
+              });
+              return new Response(stream, {status: 200, headers: {"Content-Type": "text/event-stream"}});
+            }
+            if (window.__failHistory && url.includes("history=recent")) {
+              return new Response(JSON.stringify({error: "keep streamed timeline"}), {
+                status: 500, headers: {"Content-Type": "application/json"}});
+            }
+            return realFetch(input, init);
+          };
+        })()""")
+        page.eval("window.__failHistory = true")
+        send_message(page, "stream this")
+
+        page.wait_for("Boolean(window.__gate1) && Boolean(document.querySelector('.reasoning'))", timeout=10)
+        assert page.eval("document.querySelectorAll('.reasoning').length") == 1
+        assert page.eval("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded')") == "true"
+        assert page.eval("document.querySelector('.reasoning-body').hidden") is False
+        assert "Thinking…" in page.eval("document.querySelector('.reasoning-toggle').textContent")
+        assert page.eval("[...document.querySelectorAll('.reasoning-step')].map(n => n.textContent)") == \
+            ["First thought"]
+
+        page.eval("window.__gate1()")
+        page.wait_for("Boolean(window.__gate2) && document.querySelectorAll('.reasoning-step').length === 2 && "
+                      "document.querySelectorAll('.msg.assistant').length === 1", timeout=10)
+        assert page.eval("document.querySelectorAll('.reasoning').length") == 1
+        assert page.eval("[...document.querySelectorAll('.reasoning-step')].map(n => n.textContent)") == \
+            ["First thought", "Second thought"]
+        assert "Thinking…" in page.eval("document.querySelector('.reasoning-toggle').textContent")
+        assert page.eval("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded')") == "true"
+        children = page.eval("[...document.querySelector('.turn-block').children].map(n => n.className)")
+        assert children[0].startswith("msg user") and "reasoning" in children[1]
+        assert "msg assistant" in children[2] and "tool-details" in children[3]
+        assert page.eval("document.querySelector('.reasoning').textContent.includes('Progress one.')") is False
+        assert page.eval("document.querySelector('.tool-details').textContent.includes('echo one')") is True
+
+        page.eval("window.__gate2()")
+        page.wait_for("document.body.innerText.includes('Final answer.') && "
+                      "document.querySelector('.reasoning-toggle').getAttribute('aria-expanded') === 'false' && "
+                      "!document.querySelector('.working-line')", timeout=10)
+        assert page.eval("document.querySelectorAll('.reasoning').length") == 1
+        assert page.eval("document.querySelectorAll('.reasoning-step').length") == 2
+        assert "Thinking" in page.eval("document.querySelector('.reasoning-toggle').textContent")
+        assert "…" not in page.eval("document.querySelector('.reasoning-toggle').textContent")
+        assert page.eval("document.querySelector('.reasoning-body').hidden") is True
+        assert page.eval("[...document.querySelectorAll('.msg.assistant')].map(n => n.textContent.trim())") == \
+            ["Progress one.", "Final answer."]
+        click(page, ".reasoning-toggle")
+        page.wait_for("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded') === 'true'")
+        assert page.eval("document.querySelectorAll('.reasoning-step').length") == 2
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd)
+
+
+def test_legacy_history_with_multiple_reasoning_sections_renders_one_block_per_turn(tmp_path, isolated_home, page):
+    session.set_trust(tmp_path, True)
+    httpd, hub = server.make_server(tmp_path, 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        sid = hub.create(tmp_path).dir.name
+        log = session.sessions_dir() / sid / "log"
+        log.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        events = [
+            {"kind": "user", "text": "old question", "ts": now},
+            {"kind": "reasoning", "text": "Old thought one", "ts": now + 1},
+            {"kind": "tool_call", "tool": "apply_patch", "args": json.dumps({"path": "a.txt"}), "ts": now + 2},
+            {"kind": "tool_result", "tool": "apply_patch", "ts": now + 3},
+            {"kind": "reasoning", "text": "Old thought two", "ts": now + 4},
+            {"kind": "assistant", "text": "Old answer one.", "ts": now + 5},
+            {"kind": "reasoning", "text": "Old thought three", "ts": now + 6},
+            {"kind": "assistant", "text": "Old answer two.", "ts": now + 7},
+            {"kind": "user", "text": "second question", "ts": now + 8},
+            {"kind": "reasoning", "text": "Second turn thought", "ts": now + 9},
+            {"kind": "assistant", "text": "Second answer.", "ts": now + 10},
+        ]
+        (log / "journal.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
+        page.navigate(server.address(httpd, hub) + f"#{sid}")
+        page.wait_for("document.querySelectorAll('.reasoning').length === 2 && "
+                      "document.querySelectorAll('.msg.assistant').length === 3", timeout=15)
+        assert page.eval("[...document.querySelectorAll('.turn-block')].map(t => "
+                         "t.querySelectorAll('.reasoning').length)") == [1, 1]
+        assert page.eval("[...document.querySelectorAll('.reasoning')].map(r => "
+                         "[...r.querySelectorAll('.reasoning-step')].map(n => n.textContent))") == \
+            [["Old thought one", "Old thought two", "Old thought three"], ["Second turn thought"]]
+        assert page.eval("[...document.querySelectorAll('.msg.assistant')].map(n => n.textContent.trim())") == \
+            ["Old answer one.", "Old answer two.", "Second answer."]
+        assert page.eval("document.querySelectorAll('.tool-details').length") == 1
+        assert page.eval("[...document.querySelectorAll('.reasoning-toggle')].every(b => "
+                         "b.getAttribute('aria-expanded') === 'false')") is True
+        page.set_viewport(390, 844)
+        page.wait_for("document.querySelector('.reasoning').getBoundingClientRect().width <= innerWidth")
+        assert page.eval("document.documentElement.scrollWidth <= innerWidth + 1") is True
         assert not page.exceptions, page.exceptions
         assert not page.console_errors, page.console_errors
     finally:
