@@ -213,7 +213,7 @@ def test_only_the_page_that_holds_the_token_is_answered(client):
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
     with opener.open(f"{client.base}/?token={client.hub.token}", timeout=20) as page:   # what `freehand web` opens
         html = page.read().decode()
-        assert "<title>FreeHand</title>" in html
+        assert "<title>Su</title>" in html
         assert "default-src 'self'" in page.headers["Content-Security-Policy"]
         assert "Set-Cookie" not in page.headers
     with pytest.raises(urllib.error.HTTPError) as refused:
@@ -366,7 +366,7 @@ def test_the_web_command_prints_its_address_as_json_and_stops_on_an_interrupt(tm
         opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
         with opener.open(started["url"], timeout=20) as page:
             html = page.read().decode()
-        assert "<title>FreeHand</title>" in html
+        assert "<title>Su</title>" in html
         assets = re.findall(r'(?:src|href)="(/[^"]+)"', html)
         assert any(a.startswith("/assets/") and a.endswith(".js") for a in assets)
         assert any(a.startswith("/assets/") and a.endswith(".css") for a in assets)

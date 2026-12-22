@@ -79,12 +79,13 @@ def themed(page: bytes) -> bytes:
     except Exception:  # noqa: BLE001 - keep the default when settings cannot be read
         theme = "dark"
     if theme not in ("light", "dark"):
-        return page
-    for lang in (b'en', b'zh-CN', b'zh'):
-        tag = b'<html lang="' + lang + b'">'
-        if tag in page:
-            return page.replace(tag, b'<html lang="' + lang + b'" data-theme="' + theme.encode() + b'">', 1)
-    return page
+        return re.sub(rb'(<html lang="(?:en|zh-CN|zh)")(?:\s+data-theme="[^"]*")?>', rb'\1>', page, count=1)
+    return re.sub(
+        rb'(<html lang="(?:en|zh-CN|zh)")(?:\s+data-theme="[^"]*")?>',
+        rb'\1 data-theme="' + theme.encode() + rb'">',
+        page,
+        count=1,
+    )
 
 
 PING_S = 15.0                  # a comment line this often keeps an idle event stream open through proxies and sleeps
@@ -360,6 +361,214 @@ class Hub:
         status, error, _ = self._run_controller(session_id, prompt, timeout=self.bot_settings()["schedule_timeout_s"])
         return ("ok", "") if status == "ok" else (status, error)
 
+    # ---- primary session & worker session dispatch -------------------------------------------------------------- #
+    def ensure_primary_session(self, bot_id: str) -> str:
+        """Ensure *bot_id* has a valid, non-archived primary session and return its session id."""
+        bot_info = bots.get_bot(bot_id)
+        with self.lock:
+            existing = bot_info.get("primary_session_id")
+            if existing:
+                d = session.sessions_dir() / str(existing)
+                if d.is_dir() and (d / "session.json").is_file():
+                    try:
+                        info = session.info(d)
+                    except Exception:  # noqa: BLE001
+                        info = {}
+                    if not info.get("archived"):
+                        if info.get("role") != "primary":
+                            session.update_info(d, {"role": "primary"})
+                        return str(existing)
+            ws = bots.workspace(bot_info)
+            bot_name = bot_info.get("name") or bot_id
+            d = session.create(ws, interactive=True, web=True, bot=bot_id, role="primary",
+                               title=f"{bot_name} 主会话")
+            c = Controller(d, Path(session.info(d)["cwd"]))
+            self.controllers[d.name] = c
+            self.wire_controller(c)
+            bots.set_primary_session(bot_id, d.name)
+            return d.name
+
+    def reset_primary_session(self, bot_id: str) -> str:
+        """Archive the current primary session (preserving history) and create a fresh one."""
+        bot_info = bots.get_bot(bot_id)
+        old_id = bot_info.get("primary_session_id")
+        if old_id:
+            d = session.sessions_dir() / str(old_id)
+            if d.is_dir() and (d / "session.json").is_file():
+                c = self.controllers.get(str(old_id))
+                if c and c.busy:
+                    raise ApiError(409, "The primary session is currently running; stop it before resetting.")
+                session.update_info(d, {"role": "archived_primary", "archived": True, "pinned": None})
+                if c:
+                    c.emit({"type": "flags", "state": c.state()})
+        bots.set_primary_session(bot_id, None)
+        return self.ensure_primary_session(bot_id)
+
+    def _is_primary_session(self, sid: str) -> bool:
+        for b in bots.list_bots():
+            if b.get("primary_session_id") == sid:
+                return True
+        return False
+
+    def _notify_parent_session(self, parent_id: str, worker_id: str, title: str,
+                               status: str, error: str, reply: str) -> None:
+        if self._closed or not parent_id:
+            return
+        try:
+            parent_dir = session.sessions_dir() / parent_id
+            if not parent_dir.is_dir():
+                return
+            c = self.controller(parent_id)
+            self.wire_controller(c)
+            snippet = (reply or "").strip()
+            if len(snippet) > 4000:
+                snippet = snippet[:4000] + "\n…[truncated]"
+            if status == "ok":
+                body = (
+                    f"[工作会话已完成 / Worker session done]\n"
+                    f"- session_id: `{worker_id}`\n"
+                    f"- title: {title}\n"
+                    f"- result:\n{snippet or '(no text reply)'}\n\n"
+                    f"请简明地向用户汇报该工作会话的执行结果（如需继续跟进，可用 `session_read` 或 `session_send`）。"
+                )
+            else:
+                body = (
+                    f"[工作会话失败 / Worker session failed]\n"
+                    f"- session_id: `{worker_id}`\n"
+                    f"- title: {title}\n"
+                    f"- status: {status}\n"
+                    f"- error: {error or 'unknown error'}\n"
+                    f"- partial_output:\n{snippet or '(none)'}\n\n"
+                    f"请向用户说明失败原因及后续建议。"
+                )
+            c.send(body, mode="queue")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def dispatch_session(self, bot_id: str, parent_session_id: str | None, *, task: str, title: str = "",
+                         cwd: str | None = None, worktree: Any = None, wait: bool = False,
+                         timeout_s: float | None = None, notify_parent: bool = True) -> dict[str, Any]:
+        """Spawn a new FreeHand worker session for *bot_id* and execute *task* in it."""
+        clean_task = str(task or "").strip()
+        if not clean_task:
+            raise ApiError(400, "task is required.")
+        bot_info = bots.get_bot(bot_id)
+        parent_id = str(parent_session_id or "").strip() or self.ensure_primary_session(bot_id)
+        parent_dir = session.sessions_dir() / parent_id
+        if parent_dir.is_dir() and (parent_dir / "session.json").is_file():
+            try:
+                pinfo = session.info(parent_dir)
+            except Exception:  # noqa: BLE001
+                pinfo = {}
+            if pinfo.get("role") == "worker":
+                raise ApiError(400, "Worker sessions cannot dispatch nested worker sessions; "
+                               "report back to the primary session instead.")
+
+        target_cwd: Path | None = None
+        if cwd and str(cwd).strip():
+            target_cwd = self.folder(cwd)
+        else:
+            target_cwd = bots.workspace(bot_info)
+
+        clean_title = " ".join(str(title or "").split())[:120]
+        if not clean_title:
+            first_line = clean_task.splitlines()[0].strip()
+            clean_title = (first_line[:56] + "…") if len(first_line) > 56 else first_line
+
+        if worktree and target_cwd is not None:
+            if not isinstance(worktree, dict):
+                raise ApiError(400, "Invalid worktree.")
+            from freehand import gitflow
+            base = str(worktree.get("base") or "")
+            wt_target = gitflow.new_worktree(target_cwd, worktree.get("branch"), base)
+            d = session.create(wt_target, interactive=True,
+                               worktree={"project": target_cwd, "branch": worktree["branch"], "base": base},
+                               web=True, bot=bot_id, role="worker", parent_session_id=parent_id,
+                               dispatch_task=clean_task[:500], title=clean_title)
+        else:
+            d = session.create(target_cwd, interactive=True, web=True, bot=bot_id, role="worker",
+                               parent_session_id=parent_id, dispatch_task=clean_task[:500], title=clean_title)
+
+        with self.lock:
+            c = Controller(d, Path(session.info(d)["cwd"]))
+            self.controllers[d.name] = c
+            self.wire_controller(c)
+
+        worker_id = d.name
+        max_timeout = self.bot_settings()["schedule_timeout_s"]
+        timeout = min(float(timeout_s), max_timeout) if timeout_s is not None else max_timeout
+        result_box: dict[str, Any] = {"status": "running", "error": "", "reply": ""}
+
+        def _run() -> None:
+            status, error, reply = "failed", "error", ""
+            try:
+                status, error, reply = self._run_controller(worker_id, clean_task, timeout=timeout)
+            except Exception as exc:  # noqa: BLE001
+                status, error, reply = "failed", f"{exc.__class__.__name__}: {exc}", ""
+            dispatch_state = "done" if status == "ok" else "error"
+            try:
+                session.update_info(d, {"dispatch_status": dispatch_state})
+                c.emit({"type": "flags", "state": c.state()})
+            except Exception:  # noqa: BLE001
+                pass
+            result_box.update(status=dispatch_state, error=error, reply=reply)
+            if notify_parent and not wait:
+                self._notify_parent_session(parent_id, worker_id, clean_title, status, error, reply)
+
+        t = threading.Thread(target=_run, name=f"worker-dispatch-{worker_id}", daemon=True)
+        t.start()
+
+        if wait:
+            t.join(timeout + 10)
+            return {"session_id": worker_id, "parent_session_id": parent_id, "title": clean_title,
+                    "cwd": str(Path(session.info(d)["cwd"])), "status": result_box["status"],
+                    "error": result_box["error"], "reply": result_box["reply"]}
+
+        return {"session_id": worker_id, "parent_session_id": parent_id, "title": clean_title,
+                "cwd": str(Path(session.info(d)["cwd"])), "status": "running", "notify_parent": bool(notify_parent)}
+
+    def list_dispatched_sessions(self, bot_id: str, parent_session_id: str | None = None) -> list[dict[str, Any]]:
+        bots.get_bot(bot_id)
+        found = self.listed_sessions()
+        rows = []
+        for s in found:
+            if (s.get("bot") or "default") != bot_id:
+                continue
+            if s.get("role") != "worker":
+                continue
+            if parent_session_id and s.get("parent_session_id") != parent_session_id:
+                continue
+            rows.append(self.row(s))
+        return rows
+
+    def read_session_summary(self, sid: str, limit: int = 12) -> dict[str, Any]:
+        c = self.controller(sid)
+        info = session.info(c.dir)
+        hist = history(c.dir)
+        msgs = [h for h in hist if h.get("type") in ("user", "assistant")]
+        recent = [{"role": h["type"], "text": str(h.get("text") or "")[:3000]}
+                  for h in msgs[-max(1, min(limit, 50)):]]
+        replies = [h.get("text") or "" for h in hist if h.get("type") == "assistant" and h.get("text")]
+        return {"session_id": sid, "title": info.get("title") or "", "bot": info.get("bot") or "default",
+                "role": info.get("role") or "normal", "parent_session_id": info.get("parent_session_id"),
+                "dispatch_status": info.get("dispatch_status"), "dispatch_task": info.get("dispatch_task") or "",
+                "busy": bool(c.busy or c.elsewhere), "cwd": info.get("cwd") or "",
+                "latest_reply": (replies[-1] if replies else "")[:4000], "messages": recent}
+
+    def send_to_worker_session(self, sid: str, text: str, mode: str = "queue") -> dict[str, Any]:
+        clean = str(text or "").strip()
+        if not clean:
+            raise ApiError(400, "text is required.")
+        if mode not in ("steer", "queue"):
+            raise ApiError(400, "mode must be steer or queue.")
+        c = self.controller(sid)
+        self.wire_controller(c)
+        info = session.info(c.dir)
+        if info.get("role") == "worker":
+            session.update_info(c.dir, {"dispatch_status": "running"})
+        res = c.send(clean, mode=mode)
+        return {"session_id": sid, "result": res, "busy": bool(c.busy)}
+
     def issue_ticket(self, scope: str, held: str = "") -> str:
         """A value for one GET scope, so an image/PDF/EventSource URL does not have to carry the session token.
 
@@ -497,6 +706,10 @@ class Hub:
         folder = session.project_path(s)
         return {"id": s["id"], "title": s.get("title") or "", "updated": s["updated"], "asked": s["asked"],
                 "bot": s.get("bot") or "default",
+                "role": s.get("role") or "normal",
+                "parent_session_id": s.get("parent_session_id") or None,
+                "dispatch_status": s.get("dispatch_status") or None,
+                "dispatch_task": s.get("dispatch_task") or "",
                 "project": Path(folder).name if folder else "No project",
                 "branch": (s.get("worktree") or {}).get("branch") or "",
                 "calls": s.get("turns", 0), "busy": bool(c and (c.busy or c.elsewhere)),
@@ -588,7 +801,22 @@ class Hub:
         settings = session.load_settings()
         fresh = session.new_config(cwd or self.cwd, interactive=True)
         bot_rows = []
-        for b in bots.list_bots():
+        all_bots = bots.list_bots()
+        ensured_primary: dict[str, str] = {}
+        created_any = False
+        for b in all_bots:
+            prev_pid = b.get("primary_session_id")
+            try:
+                pid = self.ensure_primary_session(b["id"])
+            except Exception:  # noqa: BLE001
+                pid = prev_pid or ""
+            if pid:
+                ensured_primary[b["id"]] = pid
+                if pid != prev_pid:
+                    created_any = True
+        if created_any:
+            found = self.listed_sessions()
+        for b in all_bots:
             mine = [s for s in found if (s.get("bot") or "default") == b["id"] and s.get("interactive")]
             live = [self.row(s) for s in mine if not s.get("archived")]
             live.sort(key=lambda r: not r["pinned"])
@@ -600,6 +828,7 @@ class Hub:
             bot_rows.append({"id": b["id"], "name": b.get("name") or b["id"],
                              "description": b.get("description") or "", "enabled": b.get("enabled", True),
                              "workspace": ws, "unread": self.a2a.unread_count(b["id"]),
+                             "primary_session_id": ensured_primary.get(b["id"]) or b.get("primary_session_id"),
                              "sessions": live, "count": len(live),
                              "has_avatar": avatar_url is not None, "avatar_url": avatar_url,
                              "schedules": len(schedules.list_schedules(b["id"]))})
@@ -888,6 +1117,7 @@ class Hub:
         return {"id": b["id"], "name": b.get("name") or b["id"], "description": b.get("description") or "",
                 "enabled": b.get("enabled", True), "model": b.get("model"), "provider": b.get("provider"),
                 "unread": self.a2a.unread_count(b["id"]), "skills": bots.skills(b["id"]),
+                "primary_session_id": b.get("primary_session_id"),
                 "has_avatar": avatar_url is not None, "avatar_url": avatar_url}
 
     def bot_detail(self, bot_id: str) -> dict[str, Any]:
@@ -1212,6 +1442,13 @@ class Handler(BaseHTTPRequestHandler):
             if info is None:
                 raise ApiError(404, "This bot has no avatar.")
             self.reply(200, info["data"], info["mime"])
+        elif len(parts) == 4 and parts[:2] == ["api", "bots"] and parts[3] == "primary-session":
+            self.json({"session_id": hub.ensure_primary_session(parts[2])})
+        elif len(parts) == 4 and parts[:2] == ["api", "bots"] and parts[3] == "dispatched-sessions":
+            self.json({"sessions": hub.list_dispatched_sessions(parts[2], parent_session_id=query.get("parent_session_id"))})
+        elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "summary":
+            limit = int(query.get("limit") or 12)
+            self.json(hub.read_session_summary(parts[2], limit=limit))
         elif len(parts) == 4 and parts[:2] == ["api", "bots"] and parts[3] == "schedules":
             bots.get_bot(parts[2])
             self.json({"schedules": schedules.list_schedules(parts[2]), "runs": schedules.runs(parts[2], limit=200)})
@@ -1457,6 +1694,19 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "trust"]:
             session.set_trust(hub.folder(data.get("cwd")), bool(data.get("trusted")))
             return {"ok": True}
+        if parts == ["api", "sessions", "dispatch"]:
+            bot_id = str(data.get("bot") or "default").strip() or "default"
+            return hub.dispatch_session(
+                bot_id,
+                data.get("parent_session_id"),
+                task=str(data.get("task") or ""),
+                title=str(data.get("title") or ""),
+                cwd=data.get("cwd"),
+                worktree=data.get("worktree"),
+                wait=bool(data.get("wait", False)),
+                timeout_s=data.get("timeout_s"),
+                notify_parent=bool(data.get("notify_parent", True)),
+            )
         if parts == ["api", "sessions"]:
             bot = data.get("bot")
             if bot is not None and "cwd" not in data and "project" not in data \
@@ -1472,6 +1722,8 @@ class Handler(BaseHTTPRequestHandler):
                                            "mcp_servers") if k in data}
             b = bots.update_bot(parts[2], fields)
             return {"bot": hub.bot_summary(b), "detail": hub.bot_detail(b["id"])}
+        if len(parts) == 5 and parts[:2] == ["api", "bots"] and parts[3] == "primary-session" and parts[4] == "reset":
+            return {"session_id": hub.reset_primary_session(parts[2])}
         if len(parts) == 4 and parts[:2] == ["api", "bots"]:
             bot_id, action = parts[2], parts[3]
             if action == "delete":
@@ -1644,7 +1896,12 @@ class Handler(BaseHTTPRequestHandler):
                 return {"state": c.state()}
             if action == "branch":
                 return {"id": c.branch(int(data.get("n", -1))).name}
+            if action == "dispatch-send":
+                return hub.send_to_worker_session(parts[2], str(data.get("text") or ""),
+                                                  mode=str(data.get("mode") or "queue"))
             if action == "delete":
+                if hub._is_primary_session(parts[2]):
+                    raise ApiError(400, "Cannot delete a bot's primary session. Reset the primary session instead.")
                 hub.remove(parts[2])
                 return {"ok": True}
             if action == "interrupt":
