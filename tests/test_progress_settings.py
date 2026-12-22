@@ -96,3 +96,12 @@ def test_automatic_title_call_does_not_inherit_progress_instructions(client, tmp
         assert srv.requests[1]["instructions"] == session.TITLE_PROMPT
     finally:
         srv.close()
+
+
+def test_voice_input_setting_defaults_on_and_rejects_non_booleans(client, tmp_path):
+    assert client.request("/api/settings")[1]["values"]["voice_input"] is None
+    for value in (False, True, None):
+        status, saved = client.request("/api/settings", {"key": "voice_input", "value": value})
+        assert status == 200 and saved["values"]["voice_input"] is value
+    for value in (1, 0, "true", "false", {}, []):
+        assert client.request("/api/settings", {"key": "voice_input", "value": value})[0] == 400

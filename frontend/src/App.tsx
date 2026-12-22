@@ -8,6 +8,7 @@ import { BotPanel } from "./components/BotPanel";
 import { SuLogo } from "./components/SuLogo";
 import { SuSplash } from "./components/SuSplash";
 import { I18nProvider, useI18n } from "./i18n";
+import { VoiceModelProvider } from "./voice/VoiceProvider";
 
 type View = "chat" | "settings" | "workbench" | "bot";
 
@@ -592,7 +593,9 @@ function AppInner() {
 export default function App() {
   return (
     <I18nProvider>
-      <AppInner />
+      <VoiceModelProvider>
+        <AppInner />
+      </VoiceModelProvider>
     </I18nProvider>
   );
 }

@@ -3,6 +3,7 @@ import { apiGet, apiPost, errorText } from "../api";
 import { useI18n, type Lang } from "../i18n";
 import { Modal } from "./Modal";
 import { SuLogo } from "./SuLogo";
+import { useVoiceModel } from "../voice/VoiceProvider";
 
 interface Props {
   onClose: () => void;
@@ -108,6 +109,7 @@ export function SettingsPanel({
   onReplaySplash,
 }: Props) {
   const { t, setLang } = useI18n();
+  const voiceModel = useVoiceModel();
   const [tab, setTab] = useState<Tab>("general");
   const [data, setData] = useState<any>(null);
   const [error, setError] = useState("");
@@ -580,6 +582,19 @@ export function SettingsPanel({
                     void saveSetting("next_question", v);
                   }}
                   label={t("Next-question suggestions")}
+                />
+              </Card>
+              <Card
+                title={t("Voice input")}
+                detail={t("Local speech recognition in this browser. Audio stays on this device.")}
+              >
+                <Toggle
+                  checked={values.voice_input !== false}
+                  onChange={(v) => {
+                    void saveSetting("voice_input", v);
+                    if (v) void voiceModel.ensureReady();
+                  }}
+                  label={t("Voice input")}
                 />
               </Card>
               <h3>{t("Notifications")}</h3>

@@ -17,3 +17,7 @@ node_modules/
 # Self-contained desktop CLI build output
 /desktop/runtime/
 /desktop/.pyinstaller/
+
+# Downloaded/third-party voice runtime and model assets (scripts/voice-assets.py)
+frontend/public/voice/
+src/freehand/web/voice/

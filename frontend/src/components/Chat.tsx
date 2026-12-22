@@ -15,7 +15,10 @@ import { Modal } from "./Modal";
 import { ChangesModal, ContextModal, ModelPicker, RewindModal } from "./ChatModals";
 import { useI18n } from "../i18n";
 import { UsagePopover, liveParts } from "./usage";
-import { useDictation } from "./dictation";
+import { useVoiceCapture } from "../voice/useVoiceCapture";
+import { useVoiceModel } from "../voice/VoiceProvider";
+import { voiceSupported } from "../voice/engine";
+import { composeDictation } from "../voice/transcript";
 import { BotAvatar } from "./BotAvatar";
 import {
   IMAGE_ONLY_TEXT,
@@ -317,14 +320,16 @@ export function Chat({
   }, [draft]);
 
   // Dictation rebuilds the tail of the draft as the recognizer hears more, on top of the text it began with.
+  const voiceModel = useVoiceModel();
+  const voiceEnabled = settingsValues?.voice_input !== false;
+  const [voiceSupportedState] = useState(() => voiceSupported());
   const heardBaseRef = useRef("");
   const cancelDictationRef = useRef<() => void>(() => {});
-  const dictation = useDictation(
-    lang,
+  const dictation = useVoiceCapture(
     t,
     (heard) => {
       const base = heardBaseRef.current;
-      setDraft(base + (base && heard && !/\s$/.test(base) ? " " : "") + heard);
+      setDraft(composeDictation(base, heard));
       setHistoryNav((prev) => ({ ...prev, at: -1 }));
       cancelSuggestion();
     },
@@ -333,6 +338,9 @@ export function Chat({
   useEffect(() => {
     cancelDictationRef.current = dictation.cancel;
   }, [dictation.cancel]);
+  useEffect(() => {
+    if (!voiceEnabled) dictation.cancel();
+  }, [voiceEnabled, dictation.cancel]);
 
   useEffect(() => {
     if (settingsValues?.show_thinking) setShowThinking(settingsValues.show_thinking);
@@ -1541,9 +1549,10 @@ export function Chat({
       ? t("Enter sends · ⌘Enter queues · Shift+Enter new line")
       : t("Enter sends · Ctrl+Enter queues · Shift+Enter new line");
   const autoNote = t("Su runs every tool automatically; there is no per-call approval.");
-  const micLabel = !dictation.supported
+  const micActive = dictation.listening || dictation.preparing;
+  const micLabel = !voiceSupportedState
     ? t("Voice input is not supported in this browser")
-    : dictation.listening
+    : micActive
       ? t("Stop dictation")
       : t("Dictate");
 
@@ -2006,20 +2015,30 @@ export function Chat({
               <ShieldIcon />
               <span className="auto-badge-text">{t("Full auto (Turbo)")}</span>
             </span>
-            <button
-              type="button"
-              className={`tool-btn mic-btn${dictation.listening ? " listening" : ""}`}
-              disabled={!dictation.supported}
-              onClick={() => {
-                heardBaseRef.current = draft;
-                dictation.toggle();
-              }}
-              aria-pressed={dictation.listening}
-              aria-label={micLabel}
-              title={micLabel}
-            >
-              <MicIcon />
-            </button>
+            {voiceEnabled ? (
+              <button
+                type="button"
+                className={`tool-btn mic-btn${micActive ? " listening" : ""}`}
+                disabled={!voiceSupportedState}
+                onClick={() => {
+                  if (micActive) {
+                    dictation.stop();
+                    return;
+                  }
+                  void voiceModel.ensureReady().then((ok) => {
+                    if (!ok) return;
+                    heardBaseRef.current = draftRef.current;
+                    void dictation.start();
+                  });
+                }}
+                aria-pressed={dictation.listening}
+                aria-busy={dictation.preparing}
+                aria-label={micLabel}
+                title={micLabel}
+              >
+                <MicIcon />
+              </button>
+            ) : null}
             {busy ? (
               <button
                 type="button"

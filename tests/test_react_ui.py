@@ -8,6 +8,7 @@ import subprocess
 import threading
 import time
 import urllib.request
+from pathlib import Path
 
 import pytest
 
@@ -803,20 +804,52 @@ def test_assistant_local_image_is_served_with_ticket(tmp_path, isolated_home, pa
         stop(httpd, srv)
 
 
-NO_SPEECH = """
-  delete window.SpeechRecognition;
-  delete window.webkitSpeechRecognition;
+VOICE_THROTTLE_SCRIPT = """
+(() => {
+  const realFetch = window.fetch.bind(window);
+  window.__voiceFetched = [];
+  window.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : (input && input.url) || "";
+    if (!url.includes("/voice/") || url.endsWith(".js")) return realFetch(input, init);
+    window.__voiceFetched.push(url);
+    const response = await realFetch(input, init);
+    if (!response.body) return response;
+    const reader = response.body.getReader();
+    const stream = new ReadableStream({
+      async pull(controller) {
+        const { done, value } = await reader.read();
+        if (done) { controller.close(); return; }
+        await new Promise((resolve) => setTimeout(resolve, 4));
+        controller.enqueue(value);
+      },
+    });
+    return new Response(stream, { status: response.status, headers: response.headers });
+  };
+})();
 """
 
-FAKE_SPEECH = """
-  window.__recognizers = [];
-  window.webkitSpeechRecognition = class {
-    constructor() { this.onresult = null; this.onerror = null; this.onend = null; this.calls = [];
-                    window.__recognizers.push(this); }
-    start() { this.calls.push("start"); }
-    stop() { this.calls.push("stop"); }
-    abort() { this.calls.push("abort"); }
-  };
+
+def voice_mic_script(wav_base64: str) -> str:
+    """A fake microphone that plays the test WAV through WebAudio instead of capturing hardware."""
+    return f"""
+(() => {{
+  const bytes = Uint8Array.from(atob({json.dumps(wav_base64)}), (c) => c.charCodeAt(0));
+  navigator.mediaDevices.getUserMedia = async () => {{
+    window.__micCalls = (window.__micCalls || 0) + 1;
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    const ctx = new Ctor({{ sampleRate: 16000 }});
+    window.__micCtx = ctx;
+    if (ctx.state === "suspended") await ctx.resume().catch(() => {{}});
+    const buffer = await ctx.decodeAudioData(bytes.buffer.slice(0));
+    const destination = ctx.createMediaStreamDestination();
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(destination);
+    source.start();
+    window.__micSource = source;
+    return destination.stream;
+  }};
+}})();
 """
 
 
@@ -959,55 +992,133 @@ def test_model_pill_opens_the_picker_and_sets_the_effort(tmp_path, isolated_home
         stop(httpd, srv)
 
 
-def test_microphone_dictates_into_the_input_only_where_the_browser_can_hear(tmp_path, isolated_home, page):
+def test_voice_input_setting_hides_microphone_and_asks_before_downloading(tmp_path, isolated_home, page):
     session.set_trust(tmp_path, True)
     httpd, hub = server.make_server(tmp_path, 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
         sid = hub.create(tmp_path).dir.name
-        # where the browser has no speech recognizer the button says so, rather than failing silently
-        page.call("Page.addScriptToEvaluateOnNewDocument", {"source": NO_SPEECH})
-        page.navigate(server.address(httpd, hub) + f"#{sid}")
-        page.wait_for("Boolean(document.querySelector('.mic-btn'))")
-        assert page.eval("document.querySelector('.mic-btn').disabled") is True
-        assert page.eval("document.querySelector('.mic-btn').title") == "Voice input is not supported in this browser"
+        base = server.address(httpd, hub)
+        switch = 'button[role="switch"][aria-label="Voice input"]'
+        page.navigate(base + "#settings")
+        page.wait_for(f"Boolean(document.querySelector({json.dumps(switch)}))")
+        page.wait_for("!document.querySelector('.settings-pane .muted')")
+        assert page.eval(f"document.querySelector({json.dumps(switch)}).getAttribute('aria-checked')") == "true"
+        click(page, switch)
+        page.wait_for(f"document.querySelector({json.dumps(switch)}).getAttribute('aria-checked') === 'false'")
+        deadline = time.time() + 5
+        while time.time() < deadline and session.read_settings().get("voice_input") is not False:
+            time.sleep(0.05)
+        assert session.read_settings()["voice_input"] is False
 
-        page.call("Page.addScriptToEvaluateOnNewDocument", {"source": FAKE_SPEECH})
-        page.navigate(server.address(httpd, hub) + f"#{sid}")
-        page.wait_for("!document.querySelector('.mic-btn')?.disabled")
-        set_input(page, "#input", "Fix ")
-        page.eval("document.querySelector('.mic-btn').click()")
-        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'true'")
-        assert page.eval("document.querySelector('.mic-btn').title") == "Stop dictation"
-        assert page.eval("window.__recognizers.at(-1).lang") == "en-US"
-        heard = """((text) => { const r = window.__recognizers.at(-1);
-            const parts = text.split(' ');
-            r.onresult({results: parts.map((word, i) => ({0: {transcript: word + (i < parts.length - 1 ? ' ' : '')},
-                                                         isFinal: i < parts.length - 1, length: 1}))}); })"""
-        page.eval(f"({heard})('the login')")
-        page.wait_for("document.querySelector('#input').value === 'Fix the login'")
-        page.eval(f"({heard})('the login form')")
-        page.wait_for("document.querySelector('#input').value === 'Fix the login form'")
-        # a second click asks the recognizer to stop; its ending clears the button and keeps the words
-        page.eval("document.querySelector('.mic-btn').click()")
-        assert "stop" in page.eval("window.__recognizers.at(-1).calls")
-        page.eval("window.__recognizers.at(-1).onend()")
-        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'false'")
-        assert page.eval("document.querySelector('#input').value") == "Fix the login form"
-        # a refused microphone is said in the page's words; nothing said is not worth a message
-        page.eval("document.querySelector('.mic-btn').click()")
-        page.eval("window.__recognizers.at(-1).onerror({error: 'no-speech'})")
-        page.eval("window.__recognizers.at(-1).onend()")
-        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'false'")
-        assert "speech" not in page.eval("document.querySelector('.error-banner')?.textContent || ''").lower()
-        page.eval("document.querySelector('.mic-btn').click()")
-        page.eval("window.__recognizers.at(-1).onerror({error: 'not-allowed'})")
-        page.wait_for("document.body.innerText.includes('Microphone access was denied')")
+        # Off hides the microphone entry in the chat composer, also after a refresh.
+        page.navigate(base + f"#{sid}")
+        page.wait_for("Boolean(document.querySelector('#input'))")
+        page.wait_for("!document.querySelector('.mic-btn')")
+        page.navigate(base + "#settings")
+        page.wait_for(f"Boolean(document.querySelector({json.dumps(switch)}))")
+        page.wait_for("!document.querySelector('.settings-pane .muted')")
+        page.wait_for(f"document.querySelector({json.dumps(switch)}).getAttribute('aria-checked') === 'false'")
+
+        # Turning it on prompts for the model download; cancelling downloads nothing and keeps the switch on.
+        click(page, switch)
+        page.wait_for("Boolean(document.querySelector('.voice-download-modal'))")
+        assert "38 MB" in page.eval("document.querySelector('.voice-download-modal').innerText")
+        click(page, '[data-voice-action="cancel"]')
+        page.wait_for("!document.querySelector('.voice-download-modal')")
+        page.wait_for(f"document.querySelector({json.dumps(switch)}).getAttribute('aria-checked') === 'true'")
+        deadline = time.time() + 5
+        while time.time() < deadline and session.read_settings().get("voice_input") is not True:
+            time.sleep(0.05)
+        assert session.read_settings()["voice_input"] is True
+        assert page.eval("caches.open('su-voice-v1').then((c) => c.keys()).then((k) => k.length)") == 0
+        assert page.eval("window.__voiceFetched || []") == []
+        page.navigate(base + f"#{sid}")
+        page.wait_for("Boolean(document.querySelector('.mic-btn'))")
+        assert page.eval("document.querySelector('.mic-btn').disabled") is False
         assert not page.exceptions, page.exceptions
         assert not page.console_errors, page.console_errors
     finally:
         stop(httpd)
 
+
+def test_voice_streams_local_recognition_caches_model_and_reports_permission(tmp_path, isolated_home, page):
+    voice_dir = Path(server.WEB) / "voice"
+    needed = [
+        "encoder.onnx",
+        "decoder.onnx",
+        "joiner.onnx",
+        "tokens.txt",
+        "sherpa-onnx-wasm-main-asr.wasm",
+        "sherpa-onnx-wasm-main-asr.js",
+        "sherpa-onnx-asr.js",
+    ]
+    if not all((voice_dir / name).is_file() for name in needed):
+        pytest.skip("voice assets are not prepared; run scripts/voice-assets.py and npm run build in frontend/")
+    wav = base64.b64encode((Path(__file__).parent / "fixtures" / "voice_zh.wav").read_bytes()).decode()
+    page.call("Page.addScriptToEvaluateOnNewDocument", {"source": VOICE_THROTTLE_SCRIPT})
+    page.call("Page.addScriptToEvaluateOnNewDocument", {"source": voice_mic_script(wav)})
+    session.set_trust(tmp_path, True)
+    httpd, hub = server.make_server(tmp_path, 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        sid = hub.create(tmp_path).dir.name
+        base = server.address(httpd, hub)
+        page.navigate(base + f"#{sid}")
+        page.wait_for("Boolean(document.querySelector('.mic-btn'))")
+        assert page.eval("document.querySelector('.mic-btn').disabled") is False
+
+        # First use: confirm dialog -> download with visible progress -> automatically starts recording.
+        click(page, ".mic-btn")
+        page.wait_for("Boolean(document.querySelector('.voice-download-modal'))")
+        assert "38 MB" in page.eval("document.querySelector('.voice-download-modal').innerText")
+        click(page, '[data-voice-action="download"]')
+        page.wait_for("Boolean(document.querySelector('.voice-progress'))")
+        page.wait_for("Number(document.querySelector('.voice-progress-text')?.dataset.voiceProgress || 0) > 0")
+        page.wait_for("!document.querySelector('.voice-download-modal')", timeout=40)
+        assert page.eval("Boolean(window.__voiceFetched && window.__voiceFetched.length >= 5)") is True
+        assert page.eval("caches.match('/voice/__complete__.json').then(Boolean)") is True
+        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'true'", timeout=25)
+        assert "listening" in page.eval("document.querySelector('.mic-btn').className")
+
+        # Streaming: Chinese text appears while still listening and keeps growing.
+        page.wait_for("document.querySelector('#input').value.length > 0", timeout=25)
+        first = page.eval("document.querySelector('#input').value")
+        assert re.search(r"[\u4e00-\u9fff]", first), first
+        assert page.eval("document.querySelector('.mic-btn').getAttribute('aria-pressed')") == "true"
+        page.wait_for(f"document.querySelector('#input').value.length > {len(first)}", timeout=20)
+        streaming = page.eval("document.querySelector('#input').value")
+        assert streaming.startswith(first) and len(streaming) > len(first)
+        assert page.eval("document.querySelector('#composer .primary').disabled") is False
+
+        # Stopping finalizes in place; it never sends automatically and the existing send button stays usable.
+        click(page, ".mic-btn")
+        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'false'")
+        final = page.eval("document.querySelector('#input').value")
+        assert re.search(r"[\u4e00-\u9fff]", final) and len(final) >= len(streaming)
+        assert page.eval("document.querySelector('#composer .primary').disabled") is False
+        assert page.eval("document.querySelector('#composer .primary').getAttribute('aria-label')") == "Send"
+
+        # Cached in browser storage: after a refresh the prompt is gone and recording starts directly.
+        page.navigate(base + f"#{sid}")
+        page.wait_for("Boolean(document.querySelector('.mic-btn'))")
+        click(page, ".mic-btn")
+        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'true'", timeout=25)
+        assert page.eval("Boolean(document.querySelector('.voice-download-modal'))") is False
+        click(page, ".mic-btn")
+        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'false'")
+
+        # A refused microphone gets a friendly message and the button returns to idle.
+        page.eval(
+            "navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('denied', 'NotAllowedError'))"
+        )
+        click(page, ".mic-btn")
+        page.wait_for("document.body.innerText.includes('Microphone access was denied')")
+        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'false'")
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd)
 
 def test_composer_folds_on_a_phone_and_speaks_the_page_language(tmp_path, isolated_home, page):
     httpd, hub, _ = open_session(tmp_path, page)
