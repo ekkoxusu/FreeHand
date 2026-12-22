@@ -6,6 +6,7 @@ import { Modal } from "./Modal";
 import { useI18n } from "../i18n";
 import { UsagePopover, liveParts } from "./usage";
 import { useDictation } from "./dictation";
+import { BotAvatar } from "./BotAvatar";
 
 type Item =
   | {
@@ -38,6 +39,12 @@ type Item =
 
 interface Props {
   sessionId: string;
+  bot?: any;
+  sidebarCollapsed?: boolean;
+  onExpandSidebar?: () => void;
+  workbenchActive?: boolean;
+  onToggleWorkbench?: () => void;
+  isWide?: boolean;
   onSessionMetaChanged?: () => void;
   onBotsChanged?: () => void;
   onBusyChange?: (busy: boolean) => void;
@@ -333,6 +340,12 @@ const LOCAL_COMMANDS: [string, string][] = [
 
 export function Chat({
   sessionId,
+  bot,
+  sidebarCollapsed = false,
+  onExpandSidebar,
+  workbenchActive = false,
+  onToggleWorkbench,
+  isWide = true,
   onSessionMetaChanged,
   onBotsChanged,
   onBusyChange,
@@ -1733,6 +1746,17 @@ export function Chat({
     <div className="chat-panel">
       <div className="session-toolbar">
         <div className="session-title-area">
+          {sidebarCollapsed && onExpandSidebar ? (
+            <button
+              className="topbar-btn"
+              title={t("Expand sidebar")}
+              aria-label={t("Expand sidebar")}
+              onClick={onExpandSidebar}
+            >
+              ⟩
+            </button>
+          ) : null}
+          {bot ? <BotAvatar bot={bot} size={20} /> : null}
           {renaming !== null ? (
             <form
               className="rename-inline"
@@ -1769,12 +1793,22 @@ export function Chat({
               {state?.title || t("New conversation")}
             </button>
           )}
+          {bot ? <span className="topbar-subtitle">{bot.name || bot.id}</span> : null}
           {state?.busy ? <span className="busy-dot" title={t("Running")} /> : null}
           {state?.elsewhere ? <span className="mini-tag">{t("Working in another window")}</span> : null}
           {state?.pinned ? <span className="mini-tag">★</span> : null}
           {state?.archived ? <span className="mini-tag">{t("Archived")}</span> : null}
         </div>
         <div className="toolbar-actions">
+          {onToggleWorkbench ? (
+            <button
+              className={workbenchActive ? "topbar-btn active" : "topbar-btn"}
+              onClick={onToggleWorkbench}
+              title={isWide ? t("Split workbench") : t("Workbench")}
+            >
+              ◫ {t("Workbench")}
+            </button>
+          ) : null}
           <div className="row-menu-wrap">
             <button
               className="ghost"

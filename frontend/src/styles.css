@@ -3677,3 +3677,20 @@ html[data-theme="light"] .jsonrender-card {
   border-radius: 12px;
   background: var(--bg-elev);
 }
+
+.session-toolbar {
+  min-height: 44px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.session-toolbar .session-title-area {
+  gap: 8px;
+}
+
+.session-toolbar .toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

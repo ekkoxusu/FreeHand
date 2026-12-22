@@ -5,7 +5,6 @@ import { Chat } from "./components/Chat";
 import { SettingsPanel } from "./components/Settings";
 import { WorkbenchPanel } from "./components/Workbench";
 import { BotPanel } from "./components/BotPanel";
-import { BotAvatar } from "./components/BotAvatar";
 import { SuLogo } from "./components/SuLogo";
 import { SuSplash } from "./components/SuSplash";
 import { I18nProvider, useI18n } from "./i18n";
@@ -341,21 +340,6 @@ function AppInner() {
     return bots.find((b: any) => b.id === activeBot) || null;
   }, [overview, activeBot]);
 
-  const currentSessionTitle = useMemo(() => {
-    if (!activeId || !overview) return "";
-    const all: any[] = [];
-    for (const b of overview.bots || []) {
-      if (Array.isArray(b.sessions)) all.push(...b.sessions);
-    }
-    if (Array.isArray(overview.pinned)) all.push(...overview.pinned);
-    for (const p of overview.projects || []) {
-      if (Array.isArray(p.sessions)) all.push(...p.sessions);
-    }
-    if (Array.isArray(overview.no_project?.sessions)) all.push(...overview.no_project.sessions);
-    const hit = all.find((s) => s.id === activeId);
-    return hit?.title || "";
-  }, [activeId, overview]);
-
   if (!hasToken) {
     return (
       <>
@@ -383,6 +367,12 @@ function AppInner() {
   const chatBody = activeId ? (
     <Chat
       sessionId={activeId}
+      bot={currentBotObj}
+      sidebarCollapsed={sidebarCollapsed}
+      onExpandSidebar={() => setSidebarCollapsed(false)}
+      workbenchActive={workbenchActive}
+      onToggleWorkbench={toggleWorkbench}
+      isWide={isWide}
       onSessionMetaChanged={() => void refreshOverview()}
       onBotsChanged={() => void refreshOverview()}
       onTitleChanged={() => void refreshOverview()}
@@ -474,55 +464,32 @@ function AppInner() {
             </button>
           </div>
         ) : null}
-        <header className="topbar">
-          <div className="topbar-left">
-            {sidebarCollapsed ? (
-              <button
-                className="topbar-btn"
-                title={t("Expand sidebar")}
-                aria-label={t("Expand sidebar")}
-                onClick={() => setSidebarCollapsed(false)}
-              >
-                ⟩
-              </button>
-            ) : null}
-            {view === "chat" ? (
-              <>
-                {currentBotObj ? <BotAvatar bot={currentBotObj} size={20} /> : null}
-                <span className="topbar-title">
-                  {currentSessionTitle || (activeId ? t("New conversation") : "Su")}
-                </span>
-                {currentBotObj ? (
-                  <span className="topbar-subtitle">{currentBotObj.name || currentBotObj.id}</span>
-                ) : null}
-              </>
-            ) : (
-              <>
-                <button className="topbar-btn" onClick={() => setView("chat")}>
-                  ← {t("Chat")}
+        {view !== "chat" || (!activeId && sidebarCollapsed) ? (
+          <header className="topbar">
+            <div className="topbar-left">
+              {sidebarCollapsed ? (
+                <button
+                  className="topbar-btn"
+                  title={t("Expand sidebar")}
+                  aria-label={t("Expand sidebar")}
+                  onClick={() => setSidebarCollapsed(false)}
+                >
+                  ⟩
                 </button>
-                <span className="topbar-title">
-                  {view === "settings" ? t("Settings") : view === "workbench" ? t("Workbench") : botView?.botId || t("Bots")}
-                </span>
-              </>
-            )}
-          </div>
-          <div className="topbar-actions">
-            <button
-              className={workbenchActive ? "topbar-btn active" : "topbar-btn"}
-              onClick={toggleWorkbench}
-              title={isWide ? t("Split workbench") : t("Workbench")}
-            >
-              ◫ {t("Workbench")}
-            </button>
-            <button
-              className={view === "settings" ? "topbar-btn active" : "topbar-btn"}
-              onClick={() => setView(view === "settings" ? "chat" : "settings")}
-            >
-              ⚙ {t("Settings")}
-            </button>
-          </div>
-        </header>
+              ) : null}
+              {view !== "chat" ? (
+                <>
+                  <button className="topbar-btn" onClick={() => setView("chat")}>
+                    ← {t("Chat")}
+                  </button>
+                  <span className="topbar-title">
+                    {view === "settings" ? t("Settings") : view === "workbench" ? t("Workbench") : botView?.botId || t("Bots")}
+                  </span>
+                </>
+              ) : null}
+            </div>
+          </header>
+        ) : null}
         {view === "bot" && botView ? (
           <BotPanel
             botId={botView.botId}
