@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { apiGet, apiPost, bootstrapToken, ApiClientError, errorText } from "./api";
 import { Sidebar } from "./components/Sidebar";
 import { Chat } from "./components/Chat";
 import { SettingsPanel } from "./components/Settings";
 import { WorkbenchPanel } from "./components/Workbench";
 import { BotPanel } from "./components/BotPanel";
+import { BotAvatar } from "./components/BotAvatar";
+import { SuLogo } from "./components/SuLogo";
+import { SuSplash } from "./components/SuSplash";
 import { I18nProvider, useI18n } from "./i18n";
 
 type View = "chat" | "settings" | "workbench" | "bot";
@@ -30,8 +33,7 @@ function TokenGate() {
       <div className="token-card">
         <div className="token-row">
           <div className="brand big">
-            <span className="brand-mark">F</span>
-            <span className="brand-name">FreeHand</span>
+            <SuLogo size={28} />
           </div>
           <button className="ghost small" onClick={() => setLang(lang === "zh" ? "en" : "zh")}>
             {lang === "zh" ? "English" : "简体中文"}
@@ -41,7 +43,7 @@ function TokenGate() {
         <p className="muted">
           {lang === "zh"
             ? "请使用启动服务时打印的地址（带 ?token=…）打开本页面，或在此粘贴令牌。"
-            : "Open this page with the address freehand printed (with ?token=…), or paste the token here."}
+            : "Open this page with the address Su printed (with ?token=…), or paste the token here."}
         </p>
         <form
           onSubmit={(e) => {
@@ -83,8 +85,43 @@ function AppInner() {
   const [botView, setBotView] = useState<{ botId: string; tab: string } | null>(null);
   const [error, setError] = useState("");
   const [settingsValues, setSettingsValues] = useState<any>({});
-  const [theme, setTheme] = useState<string>("dark");
+  const [theme, setTheme] = useState<string>("light");
   const [pendingWorkbenchFile, setPendingWorkbenchFile] = useState<{ sessionId: string; path: string } | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [isWide, setIsWide] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 1100 : true));
+  const [workbenchSplitOpen, setWorkbenchSplitOpen] = useState(false);
+  const [workbenchWidth, setWorkbenchWidth] = useState<number>(42);
+  const [draggingSplit, setDraggingSplit] = useState(false);
+  const [splashRunId] = useState(0);
+  const splitRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    applyTheme("light");
+  }, []);
+
+  useEffect(() => {
+    const onResize = () => setIsWide(window.innerWidth >= 1100);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const startSplitDrag = useCallback((e: ReactPointerEvent) => {
+    e.preventDefault();
+    setDraggingSplit(true);
+    const onMove = (ev: PointerEvent) => {
+      const box = splitRef.current?.getBoundingClientRect();
+      if (!box || box.width <= 0) return;
+      const pct = ((box.right - ev.clientX) / box.width) * 100;
+      setWorkbenchWidth(Math.min(58, Math.max(26, pct)));
+    };
+    const onUp = () => {
+      setDraggingSplit(false);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }, []);
 
   const setActiveBot = useCallback((id: string) => {
     setActiveBotState(id);
@@ -122,7 +159,7 @@ function AppInner() {
     try {
       const data = await apiGet("/api/settings");
       setSettingsValues(data.values || {});
-      const next = data.values?.web_theme || data.theme || "dark";
+      const next = data.values?.web_theme || data.theme || "light";
       setTheme(next);
       applyTheme(next);
     } catch {
@@ -150,7 +187,12 @@ function AppInner() {
       const detail = (event as CustomEvent).detail;
       if (detail?.path) {
         setPendingWorkbenchFile({ sessionId: detail.sessionId || activeId || "", path: detail.path });
-        setView("workbench");
+        if (window.innerWidth >= 1100) {
+          setWorkbenchSplitOpen(true);
+          setView("chat");
+        } else {
+          setView("workbench");
+        }
       }
     };
     const onNewChat = () => {
@@ -264,7 +306,7 @@ function AppInner() {
             const message =
               lang === "zh"
                 ? `是否信任文件夹 ${folder}？信任后会读取其中的 AGENTS.md 和项目技能。`
-                : `Trust the files in ${folder}? FreeHand will read its AGENTS.md and project skills.`;
+                : `Trust the files in ${folder}? Su will read its AGENTS.md and project skills.`;
             if (!window.confirm(message)) return;
             await apiPost("/api/trust", { cwd: folder, trusted: true });
             res = await apiPost("/api/sessions", makeBody());
@@ -294,14 +336,84 @@ function AppInner() {
     applyTheme(next);
   }, []);
 
-  if (!hasToken) return <TokenGate />;
+  const currentBotObj = useMemo(() => {
+    const bots = Array.isArray(overview?.bots) ? overview.bots : [];
+    return bots.find((b: any) => b.id === activeBot) || null;
+  }, [overview, activeBot]);
+
+  const currentSessionTitle = useMemo(() => {
+    if (!activeId || !overview) return "";
+    const all: any[] = [];
+    for (const b of overview.bots || []) {
+      if (Array.isArray(b.sessions)) all.push(...b.sessions);
+    }
+    if (Array.isArray(overview.pinned)) all.push(...overview.pinned);
+    for (const p of overview.projects || []) {
+      if (Array.isArray(p.sessions)) all.push(...p.sessions);
+    }
+    if (Array.isArray(overview.no_project?.sessions)) all.push(...overview.no_project.sessions);
+    const hit = all.find((s) => s.id === activeId);
+    return hit?.title || "";
+  }, [activeId, overview]);
+
+  if (!hasToken) {
+    return (
+      <>
+        <SuSplash runId={splashRunId} />
+        <TokenGate />
+      </>
+    );
+  }
+
+  const toggleWorkbench = () => {
+    if (isWide) {
+      if (view !== "chat") {
+        setView("chat");
+        setWorkbenchSplitOpen(true);
+      } else {
+        setWorkbenchSplitOpen((v) => !v);
+      }
+    } else {
+      setView(view === "workbench" ? "chat" : "workbench");
+    }
+  };
+
+  const workbenchActive = isWide ? view === "chat" && workbenchSplitOpen : view === "workbench";
+
+  const chatBody = activeId ? (
+    <Chat
+      sessionId={activeId}
+      onSessionMetaChanged={() => void refreshOverview()}
+      onBotsChanged={() => void refreshOverview()}
+      onTitleChanged={() => void refreshOverview()}
+      onSessionDeleted={() => void handleSessionDeleted()}
+      onOpenSettings={() => setView("settings")}
+      settingsValues={settingsValues}
+    />
+  ) : (
+    <div className="welcome-main">
+      <div className="welcome-card">
+        <div className="brand big">
+          <SuLogo size={36} />
+        </div>
+        <h1>{t("Give the model a freehand.")}</h1>
+        <p>{t("Your model. Your files. Room to get things done.")}</p>
+        <button className="primary" onClick={() => void createSession(undefined)}>
+          {t("Start a new conversation")}
+        </button>
+      </div>
+    </div>
+  );
 
   return (
     <div className="app-shell">
+      <SuSplash runId={splashRunId} />
       <Sidebar
         overview={overview}
         activeId={activeId}
         activeBot={activeBot}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
         onSelect={selectSession}
         onSelectBot={selectBot}
         onNew={(cwd) => void createSession(cwd)}
@@ -342,7 +454,7 @@ function AppInner() {
             const url = URL.createObjectURL(blob);
             const a = document.createElement("a");
             a.href = url;
-            a.download = `freehand-${id}.${format}`;
+            a.download = `su-${id}.${format}`;
             document.body.appendChild(a);
             a.click();
             a.remove();
@@ -362,23 +474,55 @@ function AppInner() {
             </button>
           </div>
         ) : null}
-        <div className="view-tabs">
-          <button className={view === "chat" ? "view-tab active" : "view-tab"} onClick={() => setView("chat")}>
-            {t("Chat")}
-          </button>
-          <button
-            className={view === "workbench" ? "view-tab active" : "view-tab"}
-            onClick={() => setView("workbench")}
-          >
-            {t("Workbench")}
-          </button>
-          <button
-            className={view === "settings" ? "view-tab active" : "view-tab"}
-            onClick={() => setView("settings")}
-          >
-            {t("Settings")}
-          </button>
-        </div>
+        <header className="topbar">
+          <div className="topbar-left">
+            {sidebarCollapsed ? (
+              <button
+                className="topbar-btn"
+                title={t("Expand sidebar")}
+                aria-label={t("Expand sidebar")}
+                onClick={() => setSidebarCollapsed(false)}
+              >
+                ⟩
+              </button>
+            ) : null}
+            {view === "chat" ? (
+              <>
+                {currentBotObj ? <BotAvatar bot={currentBotObj} size={20} /> : null}
+                <span className="topbar-title">
+                  {currentSessionTitle || (activeId ? t("New conversation") : "Su")}
+                </span>
+                {currentBotObj ? (
+                  <span className="topbar-subtitle">{currentBotObj.name || currentBotObj.id}</span>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <button className="topbar-btn" onClick={() => setView("chat")}>
+                  ← {t("Chat")}
+                </button>
+                <span className="topbar-title">
+                  {view === "settings" ? t("Settings") : view === "workbench" ? t("Workbench") : botView?.botId || t("Bots")}
+                </span>
+              </>
+            )}
+          </div>
+          <div className="topbar-actions">
+            <button
+              className={workbenchActive ? "topbar-btn active" : "topbar-btn"}
+              onClick={toggleWorkbench}
+              title={isWide ? t("Split workbench") : t("Workbench")}
+            >
+              ◫ {t("Workbench")}
+            </button>
+            <button
+              className={view === "settings" ? "topbar-btn active" : "topbar-btn"}
+              onClick={() => setView(view === "settings" ? "chat" : "settings")}
+            >
+              ⚙ {t("Settings")}
+            </button>
+          </div>
+        </header>
         {view === "bot" && botView ? (
           <BotPanel
             botId={botView.botId}
@@ -393,7 +537,7 @@ function AppInner() {
           />
         ) : view === "settings" ? (
           <SettingsPanel
-            onClose={() => setView(activeId ? "chat" : "chat")}
+            onClose={() => setView("chat")}
             onThemeChange={handleThemeChange}
             onLanguageChange={setLang}
             lang={lang}
@@ -414,30 +558,34 @@ function AppInner() {
             pendingFile={pendingWorkbenchFile}
             onPendingFileHandled={() => setPendingWorkbenchFile(null)}
           />
-        ) : activeId ? (
-          <Chat
-            sessionId={activeId}
-            onSessionMetaChanged={() => void refreshOverview()}
-            onBotsChanged={() => void refreshOverview()}
-            onTitleChanged={() => void refreshOverview()}
-            onSessionDeleted={() => void handleSessionDeleted()}
-            onOpenSettings={() => setView("settings")}
-            settingsValues={settingsValues}
-          />
-        ) : (
-          <div className="welcome-main">
-            <div className="welcome-card">
-              <div className="brand big">
-                <span className="brand-mark">F</span>
-                <span className="brand-name">FreeHand</span>
-              </div>
-              <h1>{t("Give the model a freehand.")}</h1>
-              <p>{t("Your model. Your files. Room to get things done.")}</p>
-              <button className="primary" onClick={() => void createSession(undefined)}>
-                {t("Start a new conversation")}
-              </button>
+        ) : isWide && workbenchSplitOpen ? (
+          <div
+            ref={splitRef}
+            className="workspace-split"
+            style={{ "--workbench-width": `${workbenchWidth}%` } as CSSProperties}
+          >
+            <div className="workspace-chat-pane">{chatBody}</div>
+            <div
+              className={`split-resizer ${draggingSplit ? "dragging" : ""}`}
+              onPointerDown={startSplitDrag}
+              role="separator"
+              aria-orientation="vertical"
+            />
+            <div className="workbench-pane">
+              <WorkbenchPanel
+                sessionId={activeId}
+                onClose={() => setWorkbenchSplitOpen(false)}
+                onSessionCreated={(id) => {
+                  setActiveId(id);
+                  void refreshOverview();
+                }}
+                pendingFile={pendingWorkbenchFile}
+                onPendingFileHandled={() => setPendingWorkbenchFile(null)}
+              />
             </div>
           </div>
+        ) : (
+          chatBody
         )}
       </main>
     </div>
