@@ -1066,9 +1066,10 @@ def test_reasoning_merges_into_a_single_thinking_block_and_survives_reload(tmp_p
                          "document.querySelector('.reasoning-toggle').getAttribute('aria-controls')") is True
         # Thinking stays inside the thinking block; the answer body has only user-facing text and tools.
         assert page.eval("document.querySelector('.reasoning').textContent.includes('progress')") is False
-        assert page.eval("[...document.querySelectorAll('.msg.assistant')].every(n => "
+        assert page.eval("[...document.querySelectorAll('.msg.assistant .markdown')].every(n => "
                          "!n.textContent.includes('Thought'))") is True
-        assert page.eval("[...document.querySelectorAll('.msg.assistant')].map(n => n.textContent.trim())") == \
+        assert page.eval("[...document.querySelectorAll('.msg.assistant .markdown')].map(n => "
+                         "n.textContent.trim())") == \
             ["First progress.", "Second progress.", "Final answer."]
         assert page.eval("document.querySelectorAll('.tool-details').length") == 2
         tool_text = page.eval("[...document.querySelectorAll('.tool-details')].map(n => n.textContent).join('\\n')")
@@ -1214,7 +1215,8 @@ def test_live_interleaved_reasoning_text_and_tools_keep_one_expanded_thinking_bl
         assert "Thinking" in page.eval("document.querySelector('.reasoning-toggle').textContent")
         assert "…" not in page.eval("document.querySelector('.reasoning-toggle').textContent")
         assert page.eval("document.querySelector('.reasoning-body').hidden") is True
-        assert page.eval("[...document.querySelectorAll('.msg.assistant')].map(n => n.textContent.trim())") == \
+        assert page.eval("[...document.querySelectorAll('.msg.assistant .markdown')].map(n => "
+                         "n.textContent.trim())") == \
             ["Progress one.", "Final answer."]
         click(page, ".reasoning-toggle")
         page.wait_for("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded') === 'true'")
@@ -1256,7 +1258,8 @@ def test_legacy_history_with_multiple_reasoning_sections_renders_one_block_per_t
         assert page.eval("[...document.querySelectorAll('.reasoning')].map(r => "
                          "[...r.querySelectorAll('.reasoning-step')].map(n => n.textContent))") == \
             [["Old thought one", "Old thought two", "Old thought three"], ["Second turn thought"]]
-        assert page.eval("[...document.querySelectorAll('.msg.assistant')].map(n => n.textContent.trim())") == \
+        assert page.eval("[...document.querySelectorAll('.msg.assistant .markdown')].map(n => "
+                         "n.textContent.trim())") == \
             ["Old answer one.", "Old answer two.", "Second answer."]
         assert page.eval("document.querySelectorAll('.tool-details').length") == 1
         assert page.eval("[...document.querySelectorAll('.reasoning-toggle')].every(b => "
@@ -1268,3 +1271,81 @@ def test_legacy_history_with_multiple_reasoning_sections_renders_one_block_per_t
         assert not page.console_errors, page.console_errors
     finally:
         stop(httpd)
+
+def test_quote_recall_and_single_thinking_block_work_together(tmp_path, isolated_home, page):
+    httpd, srv = _tool_session(tmp_path, isolated_home, page, [
+        {"reasoning": "Thought for the first answer.", "content": "Initial answer text."},
+        {"reasoning": "Thought after quoting.", "content": "Quoted reply."},
+    ])
+    try:
+        send_message(page, "original question")
+        page.wait_for("document.querySelectorAll('.msg.assistant .markdown').length === 1 && "
+                      "document.body.innerText.includes('Initial answer text.') && "
+                      "!document.querySelector('.working-line')", timeout=25)
+        # Both features render together: one thinking block above the reply and message actions.
+        assert page.eval("document.querySelectorAll('.reasoning').length") == 1
+        assert page.eval("[...document.querySelectorAll('.reasoning-step')].map(n => n.textContent)") == \
+            ["Thought for the first answer."]
+        assert page.eval("document.querySelector('.msg.user button[title=\"Quote\"]') !== null") is True
+        assert page.eval("document.querySelector('.msg.user button[title=\"Recall message and edit\"]') "
+                         "!== null") is True
+        assert page.eval("document.querySelector('.msg.assistant .assistant-actions "
+                         "button[title=\"Quote\"]') !== null") is True
+        assert page.eval("document.querySelectorAll('.msg.assistant .assistant-actions button').length") == 2
+
+        # Quote an assistant reply: the quoted banner appears and can be cancelled.
+        page.eval("document.querySelector('.msg.assistant .assistant-actions button[title=\"Quote\"]').click()")
+        page.wait_for("Boolean(document.querySelector('.quoted-banner'))")
+        assert "Quoting Assistant" in page.eval("document.querySelector('.quoted-banner').textContent")
+        assert "Initial answer text." in page.eval("document.querySelector('.quoted-banner').textContent")
+        page.eval("document.querySelector('.quoted-banner button[title=\"Cancel\"]').click()")
+        page.wait_for("!document.querySelector('.quoted-banner')")
+
+        # Quote the user's message, add text and send; the quoted block goes into the next user message.
+        page.eval("document.querySelector('.msg.user button[title=\"Quote\"]').click()")
+        page.wait_for("Boolean(document.querySelector('.quoted-banner'))")
+        assert "Quoting You" in page.eval("document.querySelector('.quoted-banner').textContent")
+        assert "original question" in page.eval("document.querySelector('.quoted-banner').textContent")
+        page.set_viewport(390, 844)
+        page.wait_for("document.querySelector('.quoted-banner').getBoundingClientRect().right <= innerWidth + 1")
+        assert page.eval("document.documentElement.scrollWidth <= innerWidth + 1") is True
+        page.set_viewport(1280, 860)
+        send_message(page, "follow up")
+        page.wait_for("document.body.innerText.includes('Quoted reply.') && !document.querySelector('.working-line')",
+                      timeout=25)
+        assert page.eval("!document.querySelector('.quoted-banner')") is True
+        assert page.eval("document.querySelectorAll('.turn-block').length") == 2
+        assert page.eval("document.querySelectorAll('.reasoning').length") == 2
+        assert page.eval("[...document.querySelectorAll('.turn-block')].map(t => "
+                         "t.querySelectorAll('.reasoning').length)") == [1, 1]
+        assert page.eval("[...document.querySelectorAll('.msg.assistant .markdown')].map(n => "
+                         "n.textContent.trim())") == ["Initial answer text.", "Quoted reply."]
+        assert page.eval("[...document.querySelectorAll('.msg.user')].at(-1).textContent"
+                         ".includes('original question')") is True
+        assert page.eval("[...document.querySelectorAll('.msg.user')].at(-1).textContent.includes('follow up')") is True
+        sent = json.dumps(srv.requests[-1])
+        assert "> original question" in sent and "follow up" in sent
+
+        # Recall the last user message: it rewinds that turn, restores the text into the editor, and keeps one block.
+        page.eval("[...document.querySelectorAll('.msg.user')].at(-1).querySelector("
+                  "'button[title=\"Recall message and edit\"]').click()")
+        page.wait_for("document.querySelectorAll('.msg.user').length === 1 && "
+                      "document.querySelector('#input').value.includes('follow up')", timeout=15)
+        assert page.eval("document.querySelectorAll('.reasoning').length") == 1
+        assert page.eval("document.querySelectorAll('.msg.assistant .markdown').length") == 1
+        draft = page.eval("document.querySelector('#input').value")
+        assert "original question" in draft and "follow up" in draft
+        assert page.eval("document.querySelectorAll('.turn-block').length") == 1
+
+        # Reload: quote/recall controls and the single thinking block both survive history load.
+        page.call("Page.reload")
+        page.wait_for("document.querySelectorAll('.reasoning').length === 1 && "
+                      "document.querySelectorAll('.msg.assistant .markdown').length === 1", timeout=15)
+        assert page.eval("document.querySelector('.msg.user button[title=\"Quote\"]') !== null") is True
+        assert page.eval("document.querySelector('.msg.user button[title=\"Recall message and edit\"]') "
+                         "!== null") is True
+        assert page.eval("document.querySelectorAll('.reasoning-step').length") == 1
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd, srv)

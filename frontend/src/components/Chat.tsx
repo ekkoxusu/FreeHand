@@ -239,6 +239,12 @@ export function Chat({
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState("");
+  const [quoted, setQuoted] = useState<{ role: "user" | "assistant"; text: string } | null>(null);
+  const quotedRef = useRef<{ role: "user" | "assistant"; text: string } | null>(null);
+  useEffect(() => {
+    quotedRef.current = quoted;
+  }, [quoted]);
+  const [recallingN, setRecallingN] = useState<number | null>(null);
   const [images, setImages] = useState<{ name: string; mime: string; data: string; size: number; url: string }[]>([]);
   const [files, setFiles] = useState<FileRef[]>([]);
   const [commands, setCommands] = useState<any[]>([]);
@@ -752,13 +758,23 @@ export function Chat({
 
   const submitMessage = useCallback(
     async (rawText: string, mode: "steer" | "queue", imgs = imagesRef.current, fileRefs = filesRef.current) => {
+      const q = quotedRef.current;
       const text = rawText.trim();
-      if (!text && imgs.length === 0 && fileRefs.length === 0) return;
+      if (!text && !q && imgs.length === 0 && fileRefs.length === 0) return;
       setError("");
       setSuggestion("");
       cancelSuggestion();
+      const quoteBlock = q
+        ? q.text
+            .trim()
+            .slice(0, 1200)
+            .split("\n")
+            .map((line) => `> ${line}`)
+            .join("\n")
+        : "";
+      const composedText = quoteBlock ? (text ? `${quoteBlock}\n\n${text}` : quoteBlock) : text;
       setHistoryNav((prev) => ({ list: text ? [...new Set([text, ...prev.list])].slice(0, 50) : prev.list, at: -1 }));
-      const fullText = withFiles(text, fileRefs);
+      const fullText = withFiles(composedText, fileRefs);
       const localImgs = imgs.map((i) => ({ name: i.name, mime: i.mime, data: i.data, url: i.url }));
       setItems((prev) => [
         ...prev,
@@ -772,6 +788,7 @@ export function Chat({
       ]);
       cancelDictationRef.current();           // what was dictated goes with the message, not back into the input
       setDraft("");
+      setQuoted(null);
       setImages([]);
       setFiles([]);
       setRunning(true);
@@ -1243,6 +1260,47 @@ export function Chat({
     window.dispatchEvent(new CustomEvent("freehand-open-file", { detail: { path, sessionId } }));
   };
 
+  const quoteMessage = (role: "user" | "assistant", rawText: string) => {
+    const clean = (role === "user" ? splitSentFiles(rawText).text : rawText).trim();
+    if (!clean) return;
+    setQuoted({ role, text: clean });
+    setTimeout(() => textareaRef.current?.focus(), 0);
+  };
+
+  const recallMessage = async (n: number, originalText: string) => {
+    if (recallingN !== null) return;
+    setRecallingN(n);
+    setError("");
+    try {
+      if (stateRef.current?.busy || runningRef.current) {
+        await apiPost(`/api/sessions/${encodeURIComponent(sessionId)}/interrupt`, {}).catch(() => {});
+        await new Promise((r) => setTimeout(r, 350));
+      }
+      const res = await apiPost(`/api/sessions/${encodeURIComponent(sessionId)}/rewind`, {
+        n,
+        what: "conversation",
+      });
+      if (res?.state) setState(res.state);
+      if (Array.isArray(res?.history)) setItems(mapHistory(res.history, sessionId, ticket));
+      const restored = splitSentFiles(originalText).text.trim();
+      if (restored) {
+        setDraft(restored);
+        setTimeout(() => {
+          const el = textareaRef.current;
+          if (el) {
+            el.focus();
+            el.setSelectionRange(restored.length, restored.length);
+          }
+        }, 0);
+      }
+      onSessionMetaChanged?.();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setRecallingN(null);
+    }
+  };
+
   const renderUser = (it: Extract<Item, { kind: "user" }>) => {
     const parsed = splitSentFiles(it.text);
     const showText = parsed.text && !(it.imageCount && parsed.text === IMAGE_ONLY_TEXT);
@@ -1292,15 +1350,38 @@ export function Chat({
             className="mini-btn"
             title={t("Copy")}
             onClick={() => {
-              void navigator.clipboard?.writeText(it.text);
+              void navigator.clipboard?.writeText(parsed.text || it.text);
             }}
           >
-            ⧉
+            ⧉ {t("Copy")}
           </button>
-          {it.n !== undefined ? (
-            <button className="mini-btn" title={t("Go back to before this message")} onClick={() => setRewindOpen(true)}>
-              ↺
+          {parsed.text ? (
+            <button
+              className="mini-btn"
+              title={t("Quote")}
+              onClick={() => quoteMessage("user", it.text)}
+            >
+              ❝ {t("Quote")}
             </button>
+          ) : null}
+          {it.n !== undefined ? (
+            <>
+              <button
+                className="mini-btn"
+                title={t("Recall message and edit")}
+                disabled={recallingN !== null}
+                onClick={() => void recallMessage(it.n!, it.text)}
+              >
+                ↩ {t("Recall")}
+              </button>
+              <button
+                className="mini-btn"
+                title={t("Go back to before this message")}
+                onClick={() => setRewindOpen(true)}
+              >
+                ↺
+              </button>
+            </>
           ) : null}
         </div>
       </div>
@@ -1381,6 +1462,26 @@ export function Chat({
           />
           {it.streaming ? <span className="cursor" /> : null}
           {it.cut ? <div className="muted small">{t("Stopped")}</div> : null}
+          {!it.streaming && it.text.trim() ? (
+            <div className="msg-actions assistant-actions">
+              <button
+                className="mini-btn"
+                title={t("Copy")}
+                onClick={() => {
+                  void navigator.clipboard?.writeText(it.text);
+                }}
+              >
+                ⧉ {t("Copy")}
+              </button>
+              <button
+                className="mini-btn"
+                title={t("Quote")}
+                onClick={() => quoteMessage("assistant", it.text)}
+              >
+                ❝ {t("Quote")}
+              </button>
+            </div>
+          ) : null}
         </div>
       );
     }
@@ -1771,6 +1872,28 @@ export function Chat({
                 <b>@{f}</b>
               </button>
             ))}
+          </div>
+        ) : null}
+        {quoted ? (
+          <div className="quoted-banner" role="note">
+            <div className="quoted-banner-body">
+              <span className="quoted-banner-label">
+                {t("Quoting")} {quoted.role === "assistant" ? t("Assistant") : t("You")}
+              </span>
+              <span className="quoted-banner-text">
+                {quoted.text.replace(/\s+/g, " ").slice(0, 140)}
+                {quoted.text.length > 140 ? "…" : ""}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="mini-btn"
+              title={t("Cancel")}
+              aria-label={t("Cancel")}
+              onClick={() => setQuoted(null)}
+            >
+              ×
+            </button>
           </div>
         ) : null}
         {images.length || files.length ? (
