@@ -1158,6 +1158,41 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "The request body must be a JSON object.")
         return data
 
+    def _handle_api(self, fn: Any, *, close_on_body_error: bool = False) -> None:
+        try:
+            fn()
+        except ApiError as exc:
+            if close_on_body_error and exc.status in (400, 413):
+                self.close_connection = True
+            self.json(exc.payload, exc.status)
+        except workbench.WorkbenchError as exc:
+            self.json({"error": str(exc), "code": exc.code}, exc.status)
+        except (ControlError, session.SettingsError) as exc:
+            self.json({"error": str(exc), "code": "refused", "detail": getattr(exc, "detail", "")}, 409)
+        except (bots.BotError, schedules.ScheduleError, a2a.A2AError) as exc:
+            self.json({"error": str(exc), "code": "refused"}, int(getattr(exc, "status", 400)))
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:  # noqa: BLE001
+            self.json(unexpected(exc), 500)
+
+    def _start_sse(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+    def _write_sse(self, event: dict[str, Any] | None, *, event_id: Any = None) -> None:
+        if event is None:
+            frame = ": ping\n\n"
+        else:
+            prefix = f"id: {event_id}\n" if event_id is not None else ""
+            frame = f"{prefix}data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        self.wfile.write(frame.encode("utf-8"))
+        self.wfile.flush()
+
     # ---- routes --------------------------------------------------------------------------------------------------- #
     def do_GET(self) -> None:
         self.hub.active = time.time()
@@ -1206,20 +1241,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(403, b"Open Freehand with the address `freehand web` printed; this one carries no sign-in.\n",
                        "text/plain; charset=utf-8")
             return
-        try:
-            self.get(url.path, query)
-        except workbench.WorkbenchError as exc:
-            self.json({"error": str(exc), "code": exc.code}, exc.status)
-        except ApiError as exc:
-            self.json(exc.payload, exc.status)
-        except (ControlError, session.SettingsError) as exc:
-            self.json({"error": str(exc), "code": "refused", "detail": getattr(exc, "detail", "")}, 409)
-        except (bots.BotError, schedules.ScheduleError, a2a.A2AError) as exc:
-            self.json({"error": str(exc), "code": "refused"}, int(getattr(exc, "status", 400)))
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-        except Exception as exc:  # noqa: BLE001
-            self.json(unexpected(exc), 500)
+        self._handle_api(lambda: self.get(url.path, query))
 
     def get(self, path: str, query: dict[str, str]) -> None:
         hub = self.hub
@@ -1429,12 +1451,7 @@ class Handler(BaseHTTPRequestHandler):
                 hello_seq = snapshot["seq"]
                 pending[0].update(snapshot=snapshot, seq=hello_seq)
                 del snapshot  # don't keep a history page alive for the lifetime of the connection
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.close_connection = True
+            self._start_sse()
             pending[0]["state"] = c.state()
             while True:
                 if pending:
@@ -1446,13 +1463,7 @@ class Handler(BaseHTTPRequestHandler):
                             continue
                     except queue.Empty:
                         event = None
-                if event:
-                    eid = f"id: {event['seq']}\n" if "seq" in event else ""
-                    data = f"{eid}data: {json.dumps(event, ensure_ascii=False)}\n\n"
-                else:
-                    data = ": ping\n\n"
-                self.wfile.write(data.encode("utf-8"))
-                self.wfile.flush()
+                self._write_sse(event, event_id=event.get("seq") if event else None)
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         finally:
@@ -1471,20 +1482,10 @@ class Handler(BaseHTTPRequestHandler):
         if url_path == "/ag-ui":
             self.agui_run()
             return
-        try:
-            self.json(self.post([p for p in urllib.parse.urlsplit(self.path).path.split("/") if p], self.body()))
-        except ApiError as exc:
-            if exc.status in (400, 413):              # perhaps refused before the body was read: as above
-                self.close_connection = True
-            self.json(exc.payload, exc.status)
-        except workbench.WorkbenchError as exc:
-            self.json({"error": str(exc), "code": exc.code}, exc.status)
-        except (ControlError, session.SettingsError) as exc:
-            self.json({"error": str(exc), "code": "refused", "detail": getattr(exc, "detail", "")}, 409)
-        except (bots.BotError, schedules.ScheduleError, a2a.A2AError) as exc:
-            self.json({"error": str(exc), "code": "refused"}, int(getattr(exc, "status", 400)))
-        except Exception as exc:  # noqa: BLE001
-            self.json(unexpected(exc), 500)
+        self._handle_api(
+            lambda: self.json(self.post([p for p in url_path.split("/") if p], self.body())),
+            close_on_body_error=True,
+        )
 
     def post(self, parts: list[str], data: dict[str, Any]) -> dict[str, Any]:
         hub = self.hub
@@ -1595,13 +1596,17 @@ class Handler(BaseHTTPRequestHandler):
             if action == "message":
                 images = []
                 for img in (data.get("images") or [])[:IMAGES_MAX]:
-                    try:
-                        raw = base64.b64decode(str(img.get("data") or ""), validate=True)
-                    except (binascii.Error, ValueError, AttributeError):
-                        raise ApiError(400, "An image could not be read.") from None
-                    if len(raw) > IMAGE_MAX:
-                        raise ApiError(413, f"{img.get('name') or 'An image'} is larger than 4 MB.")
-                    images.append((str(img.get("name") or "image"), raw))
+                    if not isinstance(img, dict):
+                        raise ApiError(400, "An image could not be read.")
+                    name = str(img.get("name") or "image")
+                    raw = bot_api.decode_base64_image(
+                        str(img.get("data") or ""),
+                        max_bytes=IMAGE_MAX,
+                        empty_msg="An image could not be read.",
+                        invalid_msg="An image could not be read.",
+                        too_large_msg=f"{img.get('name') or 'An image'} is larger than 4 MB.",
+                    )
+                    images.append((name, raw))
                 images += hub.pictures(c, data.get("pictures"))       # kept with the session: sent once more
                 mode = data.get("mode", "steer")
                 if mode not in ("steer", "queue"):
@@ -1681,26 +1686,16 @@ class Handler(BaseHTTPRequestHandler):
         if "bot" in query and not payload.get("bot"):
             payload["bot"] = query["bot"][0]
         try:
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.close_connection = True
+            self._start_sse()
             for event in agui.stream_events(self.hub, payload):
-                if event is None:
-                    self.wfile.write(b": ping\n\n")
-                else:
-                    self.wfile.write(("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode("utf-8"))
-                self.wfile.flush()
+                self._write_sse(event)
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         except Exception as exc:  # noqa: BLE001
             try:
                 err = {"type": "RUN_ERROR", "message": f"AG-UI stream failed: {exc.__class__.__name__}: {exc}",
                        "code": "stream_error"}
-                self.wfile.write(("data: " + json.dumps(err, ensure_ascii=False) + "\n\n").encode("utf-8"))
-                self.wfile.flush()
+                self._write_sse(err)
             except Exception:  # noqa: BLE001
                 pass
 
