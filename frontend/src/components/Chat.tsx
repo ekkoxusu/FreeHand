@@ -4,10 +4,8 @@ import {
   apiGet,
   apiPost,
   assetUrl,
-  authHeaders,
   downloadSessionExport,
   errorText,
-  ApiClientError,
   readBlobAsBase64,
   readFileAsText,
 } from "../api";
@@ -19,35 +17,27 @@ import { useI18n } from "../i18n";
 import { UsagePopover, liveParts } from "./usage";
 import { useDictation } from "./dictation";
 import { BotAvatar } from "./BotAvatar";
-
-type Item =
-  | {
-      kind: "user";
-      id: string;
-      text: string;
-      pictures?: string[];
-      imageCount?: number;
-      queued?: boolean;
-      n?: number;
-    }
-  | { kind: "assistant"; id: string; text: string; streaming?: boolean; cut?: boolean }
-  | { kind: "reasoning"; id: string; text: string; streaming?: boolean }
-  | {
-      kind: "tool";
-      id: string;
-      callId: string;
-      name: string;
-      argsText: string;
-      args?: any;
-      output?: string;
-      ok?: boolean;
-      status?: string;
-      done?: boolean;
-    }
-  | { kind: "error"; id: string; text: string }
-  | { kind: "notice"; id: string; text: string }
-  | { kind: "changes"; id: string; files: any[]; commit?: string; to?: string }
-  | { kind: "shell"; id: string; command: string; output: string; rc?: number };
+import {
+  IMAGE_ONLY_TEXT,
+  MAX_IMAGE_BYTES,
+  appendAssistantDelta,
+  appendReasoningDelta,
+  appendToolArgs,
+  closeAssistantStream,
+  closeReasoningStream,
+  finishLatestToolByName,
+  finishToolByCallId,
+  formatDuration,
+  parseArgs,
+  mapHistory,
+  parseArgs,
+  splitSentFiles,
+  startToolItem,
+  withFiles,
+  type FileRef,
+  type Item,
+} from "../chat/timeline";
+import { streamAguiRun, subscribeSessionEvents } from "../chat/stream";
 
 interface Props {
   sessionId: string;
@@ -67,15 +57,6 @@ interface Props {
   onOpenSettings?: () => void;
   settingsValues?: any;
 }
-
-interface FileRef {
-  name: string;
-  path?: string;
-  text?: string;
-}
-
-const IMAGE_ONLY_TEXT = "(see the image)";
-const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 
 /** A four-point sparkle in a gradient, the mark of the model picker; the gradient id must be unique in the page. */
 function ModelSpark() {
@@ -155,181 +136,6 @@ function StopIcon() {
       <rect x="5" y="5" width="10" height="10" rx="1.8" fill="currentColor" />
     </svg>
   );
-}
-
-function parseArgs(text: string): any {
-  try {
-    return JSON.parse(text || "{}");
-  } catch {
-    return undefined;
-  }
-}
-
-function quotePath(path: string): string {
-  return JSON.stringify(path);
-}
-
-function withFiles(text: string, files: FileRef[]): string {
-  const blocks = files.map((f) => {
-    if (f.path) return quotePath(f.path);
-    const longest = Math.max(2, ...[...(f.text || "").matchAll(/`+/g)].map((m) => m[0].length));
-    const fence = "`".repeat(longest + 1);
-    const ext = (f.name.match(/\.(\w+)$/) || [])[1] || "";
-    return `${f.name}:\n${fence}${ext.toLowerCase()}\n${(f.text || "").replace(/\n$/, "")}\n${fence}`;
-  });
-  return [text, ...blocks].filter(Boolean).join("\n\n");
-}
-
-function looksLikePath(token: string): boolean {
-  return (
-    /^(\/|~\/|[A-Za-z]:[\\/])/.test(token) ||
-    /^\.{1,2}[\\/]/.test(token) ||
-    /^file:/i.test(token)
-  );
-}
-
-function unquotePath(token: string): string {
-  const trimmed = token.trim();
-  if (trimmed.startsWith('"')) {
-    try {
-      const v = JSON.parse(trimmed);
-      if (typeof v === "string") return v;
-    } catch {
-      // not JSON
-    }
-  }
-  if (trimmed.startsWith("<") && trimmed.endsWith(">")) return trimmed.slice(1, -1);
-  return trimmed;
-}
-
-function splitSentFiles(text: string): { text: string; files: FileRef[] } {
-  const raw = String(text || "");
-  if (!raw) return { text: "", files: [] };
-  const chunks = raw.split(/(\r?\n[ \t]*\r?\n)/);
-  const files: FileRef[] = [];
-  let inFence = false;
-  for (let i = 0; i < chunks.length; i += 2) {
-    let block = chunks[i];
-    if (!block || inFence) continue;
-    const lines = block.split(/\r?\n/);
-    for (const line of lines) {
-      const m = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-      if (m) {
-        if (!inFence) inFence = true;
-        else if (m[1][0] === "```"[0] || m[2].trim() === "") {
-          // fence tracking simplified below
-        }
-      }
-    }
-    inFence = false;
-    // A block that is a single path (quoted or absolute).
-    const trimmed = block.trim();
-    if (trimmed && !/\n/.test(trimmed)) {
-      const candidate = unquotePath(trimmed);
-      if (looksLikePath(candidate) && candidate.length < 1000) {
-        const name = candidate.split(/[\\/]/).filter(Boolean).pop() || candidate;
-        files.push({ name, path: candidate });
-        chunks[i] = "";
-        if (i > 0) chunks[i - 1] = "";
-        else if (i + 1 < chunks.length) chunks[i + 1] = "";
-        continue;
-      }
-    }
-    // A block of one or more path tokens (drag references pasted together).
-    if (trimmed && !trimmed.includes("```")) {
-      const tokens = trimmed.split(/\s+/).filter(Boolean);
-      if (tokens.length && tokens.every((tok) => looksLikePath(unquotePath(tok)))) {
-        const refs = tokens.map((tok) => {
-          const p = unquotePath(tok);
-          return { name: p.split(/[\\/]/).filter(Boolean).pop() || p, path: p };
-        });
-        files.push(...refs);
-        chunks[i] = "";
-        if (i > 0) chunks[i - 1] = "";
-        else if (i + 1 < chunks.length) chunks[i + 1] = "";
-        continue;
-      }
-    }
-    // A fenced file content block written by the composer.
-    const fm = trimmed.match(/^([^\n]{1,300}):\n(`{2,}|~{2,})[\w-]*\n([\s\S]*?)\n\2$/);
-    if (fm) {
-      files.push({ name: fm[1], text: fm[3] });
-      // Keep content readable as markdown code; do not strip.
-    }
-  }
-  return { text: files.length ? chunks.join("").trim() : raw, files };
-}
-
-function mapHistory(history: any[], sessionId: string, ticket: string, prefix = "h"): Item[] {
-  const items: Item[] = [];
-  history.forEach((h, i) => {
-    if (!h || typeof h !== "object") return;
-    if (h.type === "user") {
-      items.push({
-        kind: "user",
-        id: `${prefix}-user-${i}`,
-        text: String(h.text ?? ""),
-        pictures: Array.isArray(h.pictures) ? h.pictures.map((p: string) => String(p)) : [],
-        imageCount: Number(h.images || 0),
-        queued: Boolean(h.queued),
-        n: typeof h.n === "number" ? h.n : undefined,
-      });
-    } else if (h.type === "shared") {
-      items.push({ kind: "notice", id: `${prefix}-shared-${i}`, text: String(h.text || "") });
-    } else if (h.type === "assistant") {
-      items.push({ kind: "assistant", id: `${prefix}-assistant-${i}`, text: String(h.text ?? ""), cut: Boolean(h.cut) });
-    } else if (h.type === "thought") {
-      items.push({ kind: "reasoning", id: `${prefix}-thought-${i}`, text: String(h.text ?? "") });
-    } else if (h.type === "finish") {
-      if (h.summary) items.push({ kind: "notice", id: `${prefix}-finish-${i}`, text: String(h.summary) });
-    } else if (h.type === "render_ui") {
-      const args = h.args && typeof h.args === "object" ? h.args : {};
-      items.push({
-        kind: "tool",
-        id: `${prefix}-ui-${i}`,
-        callId: `${prefix}-ui-${i}`,
-        name: "render_ui",
-        argsText: JSON.stringify(args),
-        args,
-        output: h.ok ? "UI card submitted for rendering in the user's chat." : "render_ui failed",
-        ok: Boolean(h.ok),
-        done: Boolean(h.done),
-      });
-    } else if (h.type === "tool") {
-      items.push({
-        kind: "tool",
-        id: `${prefix}-tool-${i}`,
-        callId: `${prefix}-tool-${i}`,
-        name: String(h.name || "tool"),
-        argsText: JSON.stringify(h.args || {}),
-        args: h.args || {},
-        output: String(h.output ?? ""),
-        ok: h.ok !== false,
-        status: String(h.status || ""),
-        done: Boolean(h.done),
-      });
-    } else if (h.type === "changes") {
-      const files = Array.isArray(h.files) ? h.files : [];
-      if (files.length) items.push({ kind: "changes", id: `${prefix}-changes-${i}`, files, commit: h.commit, to: h.to });
-    } else if (h.type === "turn_end" && h.status === "error") {
-      items.push({ kind: "error", id: `${prefix}-error-${i}`, text: String(h.summary || "The run failed.") });
-    } else if (h.type === "turn_end" && h.status === "stopped_refusal") {
-      items.push({ kind: "notice", id: `${prefix}-refusal-${i}`, text: "The model refused this request." });
-    } else if (h.type === "compaction" || h.type === "context_edit") {
-      const text = h.note || h.text || "";
-      if (text) items.push({ kind: "notice", id: `${prefix}-note-${i}`, text: String(text) });
-    } else if (h.type === "interrupt") {
-      items.push({ kind: "notice", id: `${prefix}-interrupt-${i}`, text: "Stopped" });
-    }
-  });
-  return items;
-}
-
-function formatDuration(seconds: number): string {
-  const s = Math.max(0, Math.round(seconds));
-  if (s >= 3600) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
-  if (s >= 60) return `${Math.floor(s / 60)}m ${s % 60}s`;
-  return `${s}s`;
 }
 
 const LOCAL_COMMANDS: [string, string][] = [
@@ -585,7 +391,6 @@ export function Chat({
 
   // Live session events (queue changes, titles, work in another tab/window, completion).
   useEffect(() => {
-    let es: EventSource | null = null;
     let cancelled = false;
     let reloadTimer = 0;
     let sseTextId: string | null = null;
@@ -600,155 +405,102 @@ export function Chat({
     const closeText = () => {
       if (sseTextId) {
         const id = sseTextId;
-        setItems((prev) => prev.map((x) => (x.id === id && x.kind === "assistant" ? { ...x, streaming: false } : x)));
+        setItems((prev) => closeAssistantStream(prev, id));
       }
       sseTextId = null;
     };
     const closeReasoning = () => {
       if (sseReasoningId) {
         const id = sseReasoningId;
-        setItems((prev) => prev.map((x) => (x.id === id && x.kind === "reasoning" ? { ...x, streaming: false } : x)));
+        setItems((prev) => closeReasoningStream(prev, id));
       }
       sseReasoningId = null;
     };
-    const connect = async () => {
-      try {
-        const scope = encodeURIComponent(`/api/sessions/${sessionId}/`);
-        const data = await apiGet(`/api/ticket?scope=${scope}`);
-        if (cancelled) return;
-        es = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/events?ticket=${encodeURIComponent(data.ticket)}`);
-        es.onmessage = (event) => {
-          let ev: any;
-          try {
-            ev = JSON.parse(event.data);
-          } catch {
-            return;
+    const unsubscribe = subscribeSessionEvents({
+      sessionId,
+      onEvent: (ev) => {
+        if (ev.state) {
+          setState((prev: any) => ({ ...prev, ...ev.state }));
+        }
+        const own = ownStreamRef.current;
+        const type = ev.type;
+        if (type === "title") {
+          setState((prev: any) => (prev ? { ...prev, title: ev.title } : prev));
+          callbacksRef.current.onTitleChanged?.();
+        } else if (type === "flags" || type === "queue_changed" || type === "unqueued") {
+          callbacksRef.current.onSessionMetaChanged?.();
+        } else if (type === "deleted") {
+          callbacksRef.current.onSessionDeleted?.();
+        } else if (type === "returned" && Array.isArray(ev.texts) && ev.texts.length) {
+          setItems((prev) => [
+            ...prev,
+            { kind: "notice", id: `ret-${crypto.randomUUID()}`, text: `Queued messages were not sent: ${ev.texts.join(", ")}` },
+          ]);
+        } else if (type === "suggestion") {
+          const job = suggestionJobRef.current;
+          if (ev.status === "ready" && ev.text && job && job.turn === ev.turn && !job.cancelled) {
+            job.text = ev.text;
+            setSuggestion(ev.text);
           }
-          if (!ev || typeof ev !== "object") return;
-          if (ev.state) {
-            setState((prev: any) => ({ ...prev, ...ev.state }));
-          }
-          const own = ownStreamRef.current;
-          const type = ev.type;
-          if (type === "title") {
-            setState((prev: any) => (prev ? { ...prev, title: ev.title } : prev));
-            callbacksRef.current.onTitleChanged?.();
-          } else if (type === "flags") {
-            callbacksRef.current.onSessionMetaChanged?.();
-          } else if (type === "deleted") {
-            callbacksRef.current.onSessionDeleted?.();
-          } else if (type === "queue_changed" || type === "unqueued") {
-            callbacksRef.current.onSessionMetaChanged?.();
-          } else if (type === "returned" && Array.isArray(ev.texts) && ev.texts.length) {
-            setItems((prev) => [
-              ...prev,
-              { kind: "notice", id: `ret-${crypto.randomUUID()}`, text: `Queued messages were not sent: ${ev.texts.join(", ")}` },
-            ]);
-          } else if (type === "suggestion") {
-            const job = suggestionJobRef.current;
-            if (ev.status === "ready" && ev.text && job && job.turn === ev.turn && !job.cancelled) {
-              job.text = ev.text;
-              setSuggestion(ev.text);
-            }
-          } else if (type === "user") {
-            if (!own) scheduleReload();
-            callbacksRef.current.onSessionMetaChanged?.();
-          } else if (type === "idle" || type === "turn_end") {
-            if (!own) {
-              closeText();
-              closeReasoning();
-              if (type === "turn_end" && ev.status === "error" && ev.summary) {
-                setItems((prev) => [
-                  ...prev,
-                  { kind: "error", id: `err-${crypto.randomUUID()}`, text: String(ev.summary) },
-                ]);
-              }
-              scheduleReload();
-            }
-            callbacksRef.current.onSessionMetaChanged?.();
-          } else if (type === "text" && !own) {
-            const delta = String(ev.delta || "");
-            if (!delta) return;
-            closeReasoning();
-            if (!sseTextId) {
-              sseTextId = `sse-assistant-${crypto.randomUUID()}`;
-              const id = sseTextId;
-              setItems((prev) => [...prev, { kind: "assistant", id, text: delta, streaming: true }]);
-            } else {
-              const id = sseTextId;
-              setItems((prev) =>
-                prev.map((x) => (x.id === id && x.kind === "assistant" ? { ...x, text: x.text + delta } : x)),
-              );
-            }
-          } else if (type === "reasoning" && !own) {
-            const delta = String(ev.delta || "");
-            if (!delta) return;
-            closeText();
-            if (!sseReasoningId) {
-              sseReasoningId = `sse-reasoning-${crypto.randomUUID()}`;
-              const id = sseReasoningId;
-              setItems((prev) => [...prev, { kind: "reasoning", id, text: delta, streaming: true }]);
-            } else {
-              const id = sseReasoningId;
-              setItems((prev) =>
-                prev.map((x) => (x.id === id && x.kind === "reasoning" ? { ...x, text: x.text + delta } : x)),
-              );
-            }
-          } else if ((type === "block_end" || type === "model_call") && !own) {
+        } else if (type === "user") {
+          if (!own) scheduleReload();
+          callbacksRef.current.onSessionMetaChanged?.();
+        } else if (type === "idle" || type === "turn_end") {
+          if (!own) {
             closeText();
             closeReasoning();
-          } else if (type === "tool_start" && !own) {
-            closeText();
-            closeReasoning();
-            const callId = `sse-tool-${++sseToolCount}`;
-            setItems((prev) => [
-              ...prev,
-              {
-                kind: "tool",
-                id: callId,
-                callId,
-                name: String(ev.name || "tool"),
-                argsText: JSON.stringify(ev.args || {}),
-                args: ev.args || {},
-                done: false,
-              },
-            ]);
-          } else if (type === "tool_end" && !own) {
-            setItems((prev) => {
-              for (let i = prev.length - 1; i >= 0; i--) {
-                const x = prev[i];
-                if (x.kind === "tool" && !x.done && x.name === ev.name) {
-                  const next = [...prev];
-                  next[i] = {
-                    ...x,
-                    done: true,
-                    output: String(ev.output ?? ""),
-                    ok: ev.ok !== false,
-                    status: String(ev.status || ""),
-                  };
-                  return next;
-                }
-              }
-              return prev;
-            });
-          } else if (type === "external" && !own) {
-            scheduleReload(60);
-          } else if (type === "changes" && !own) {
-            scheduleReload(300);
+            if (type === "turn_end" && ev.status === "error" && ev.summary) {
+              setItems((prev) => [...prev, { kind: "error", id: `err-${crypto.randomUUID()}`, text: String(ev.summary) }]);
+            }
+            scheduleReload();
           }
-        };
-        es.onerror = () => {
-          // EventSource reconnects on its own.
-        };
-      } catch {
-        // without a ticket the page still works through explicit reloads
-      }
-    };
-    void connect();
+          callbacksRef.current.onSessionMetaChanged?.();
+        } else if (type === "text" && !own) {
+          const delta = String(ev.delta || "");
+          if (!delta) return;
+          closeReasoning();
+          const id = (sseTextId ||= `sse-assistant-${crypto.randomUUID()}`);
+          setItems((prev) => appendAssistantDelta(prev, id, delta));
+        } else if (type === "reasoning" && !own) {
+          const delta = String(ev.delta || "");
+          if (!delta) return;
+          closeText();
+          const id = (sseReasoningId ||= `sse-reasoning-${crypto.randomUUID()}`);
+          setItems((prev) => appendReasoningDelta(prev, id, delta));
+        } else if ((type === "block_end" || type === "model_call") && !own) {
+          closeText();
+          closeReasoning();
+        } else if (type === "tool_start" && !own) {
+          closeText();
+          closeReasoning();
+          const callId = `sse-tool-${++sseToolCount}`;
+          setItems((prev) =>
+            startToolItem(prev, {
+              callId,
+              name: String(ev.name || "tool"),
+              argsText: JSON.stringify(ev.args || {}),
+              args: ev.args || {},
+            }),
+          );
+        } else if (type === "tool_end" && !own) {
+          setItems((prev) =>
+            finishLatestToolByName(prev, String(ev.name || ""), {
+              output: String(ev.output ?? ""),
+              ok: ev.ok !== false,
+              status: String(ev.status || ""),
+            }),
+          );
+        } else if (type === "external" && !own) {
+          scheduleReload(60);
+        } else if (type === "changes" && !own) {
+          scheduleReload(300);
+        }
+      },
+    });
     return () => {
       cancelled = true;
       clearTimeout(reloadTimer);
-      es?.close();
+      unsubscribe();
     };
   }, [sessionId, loadSession]);
 
@@ -867,152 +619,56 @@ export function Chat({
   };
 
   const sendViaAgui = async (text: string, imgs: { name: string; mime: string; data: string }[]) => {
-    const content: any[] | string =
-      imgs.length > 0
-        ? [
-            ...(text ? [{ type: "text", text }] : []),
-            ...imgs.map((f) => ({
-              type: "image",
-              source: { type: "data", value: f.data, mimeType: f.mime },
-            })),
-          ]
-        : text;
     ownStreamRef.current = true;
     abortRef.current = new AbortController();
     let openTextId: string | null = null;
-    let openTextStarted = false;
     let openReasoningId: string | null = null;
-    let outputById = new Map<string, any>();
     try {
-      const res = await fetch("/ag-ui", {
-        method: "POST",
-        headers: authHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({
-          threadId: sessionId,
-          runId: crypto.randomUUID(),
-          protocolVersion: "1.0",
-          messages: [{ id: crypto.randomUUID(), role: "user", content }],
-          tools: [],
-          context: [],
-          state: {},
-        }),
+      await streamAguiRun({
+        sessionId,
+        text,
+        images: imgs,
         signal: abortRef.current.signal,
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new ApiClientError(res.status, body);
-      }
-      if (!res.body) throw new Error("Streaming is not supported by this browser.");
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      const handleEvent = (ev: any) => {
-        if (!ev || typeof ev !== "object") return;
-        const type = ev.type;
-        if (type === "TEXT_MESSAGE_START") {
-          openTextId = ev.messageId;
-          openTextStarted = true;
-          setItems((prev) => [...prev, { kind: "assistant", id: ev.messageId, text: "", streaming: true }]);
-        } else if (type === "TEXT_MESSAGE_CONTENT") {
-          const id = ev.messageId || openTextId;
-          if (!id) return;
-          const delta = String(ev.delta || "");
-          setItems((prev) => {
-            if (!prev.some((x) => x.id === id && x.kind === "assistant")) {
-              return [...prev, { kind: "assistant", id, text: delta, streaming: true }];
-            }
-            return prev.map((x) =>
-              x.id === id && x.kind === "assistant" ? { ...x, text: x.text + delta } : x,
-            );
-          });
-          if (!openTextStarted) openTextStarted = true;
-          scrollToBottom();
-        } else if (type === "TEXT_MESSAGE_END") {
-          const id = ev.messageId || openTextId;
-          setItems((prev) =>
-            prev.map((x) => (x.id === id && x.kind === "assistant" ? { ...x, streaming: false } : x)),
-          );
-          openTextId = null;
-          openTextStarted = false;
-        } else if (type === "REASONING_START") {
-          // span opens; the message start gives the id
-        } else if (type === "REASONING_MESSAGE_START") {
-          openReasoningId = ev.messageId;
-          setItems((prev) => [...prev, { kind: "reasoning", id: ev.messageId, text: "", streaming: true }]);
-        } else if (type === "REASONING_MESSAGE_CONTENT") {
-          const id = ev.messageId || openReasoningId;
-          if (!id) return;
-          const delta = String(ev.delta || "");
-          setItems((prev) => {
-            if (!prev.some((x) => x.id === id && x.kind === "reasoning")) {
-              return [...prev, { kind: "reasoning", id, text: delta, streaming: true }];
-            }
-            return prev.map((x) =>
-              x.id === id && x.kind === "reasoning" ? { ...x, text: x.text + delta } : x,
-            );
-          });
-        } else if (type === "REASONING_MESSAGE_END" || type === "REASONING_END") {
-          setItems((prev) =>
-            prev.map((x) => (x.kind === "reasoning" ? { ...x, streaming: false } : x)),
-          );
-          if (type === "REASONING_END") openReasoningId = null;
-        } else if (type === "TOOL_CALL_START") {
-          setItems((prev) => [
-            ...prev,
-            {
-              kind: "tool",
-              id: ev.toolCallId,
-              callId: ev.toolCallId,
-              name: String(ev.toolCallName || "tool"),
-              argsText: "",
-              done: false,
-            },
-          ]);
-        } else if (type === "TOOL_CALL_ARGS") {
-          setItems((prev) =>
-            prev.map((x) => {
-              if (x.kind !== "tool" || x.callId !== ev.toolCallId) return x;
-              const argsText = x.argsText + String(ev.delta || "");
-              return { ...x, argsText, args: parseArgs(argsText) };
-            }),
-          );
-        } else if (type === "TOOL_CALL_END") {
-          setItems((prev) =>
-            prev.map((x) => (x.kind === "tool" && x.callId === ev.toolCallId ? { ...x, done: true } : x)),
-          );
-        } else if (type === "TOOL_CALL_RESULT") {
-          const output = typeof ev.content === "string" ? ev.content : JSON.stringify(ev.content);
-          outputById.set(ev.toolCallId, output);
-          setItems((prev) =>
-            prev.map((x) =>
-              x.kind === "tool" && x.callId === ev.toolCallId ? { ...x, output, done: true } : x,
-            ),
-          );
-        } else if (type === "RUN_ERROR") {
-          const msg = String(ev.message || "The run failed.");
-          setItems((prev) => [...prev, { kind: "error", id: `err-${crypto.randomUUID()}`, text: msg }]);
-        }
-      };
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-        let sep: number;
-        while ((sep = buffer.indexOf("\n\n")) >= 0) {
-          const block = buffer.slice(0, sep);
-          buffer = buffer.slice(sep + 2);
-          for (const line of block.split("\n")) {
-            if (!line.startsWith("data:")) continue;
-            const raw = line.slice(5).trim();
-            if (!raw) continue;
-            try {
-              handleEvent(JSON.parse(raw));
-            } catch {
-              // ignore malformed chunk
-            }
+        onEvent: (ev) => {
+          if (!ev || typeof ev !== "object") return;
+          const type = ev.type;
+          if (type === "TEXT_MESSAGE_START") {
+            openTextId = ev.messageId;
+            setItems((prev) => appendAssistantDelta(prev, ev.messageId, ""));
+          } else if (type === "TEXT_MESSAGE_CONTENT") {
+            const id = ev.messageId || openTextId;
+            if (!id) return;
+            setItems((prev) => appendAssistantDelta(prev, id, String(ev.delta || "")));
+            scrollToBottom();
+          } else if (type === "TEXT_MESSAGE_END") {
+            const id = ev.messageId || openTextId;
+            if (id) setItems((prev) => closeAssistantStream(prev, id));
+            openTextId = null;
+          } else if (type === "REASONING_MESSAGE_START") {
+            openReasoningId = ev.messageId;
+            setItems((prev) => appendReasoningDelta(prev, ev.messageId, ""));
+          } else if (type === "REASONING_MESSAGE_CONTENT") {
+            const id = ev.messageId || openReasoningId;
+            if (!id) return;
+            setItems((prev) => appendReasoningDelta(prev, id, String(ev.delta || "")));
+          } else if (type === "REASONING_MESSAGE_END" || type === "REASONING_END") {
+            setItems((prev) => closeReasoningStream(prev));
+            if (type === "REASONING_END") openReasoningId = null;
+          } else if (type === "TOOL_CALL_START") {
+            setItems((prev) => startToolItem(prev, { callId: ev.toolCallId, name: String(ev.toolCallName || "tool") }));
+          } else if (type === "TOOL_CALL_ARGS") {
+            setItems((prev) => appendToolArgs(prev, ev.toolCallId, String(ev.delta || "")));
+          } else if (type === "TOOL_CALL_END") {
+            setItems((prev) => finishToolByCallId(prev, ev.toolCallId));
+          } else if (type === "TOOL_CALL_RESULT") {
+            const output = typeof ev.content === "string" ? ev.content : JSON.stringify(ev.content);
+            setItems((prev) => finishToolByCallId(prev, ev.toolCallId, output));
+          } else if (type === "RUN_ERROR") {
+            const msg = String(ev.message || "The run failed.");
+            setItems((prev) => [...prev, { kind: "error", id: `err-${crypto.randomUUID()}`, text: msg }]);
           }
-        }
-      }
+        },
+      });
     } catch (e) {
       if ((e as any)?.name !== "AbortError") {
         const msg = errorText(e);
