@@ -4696,13 +4696,123 @@ html[data-theme="dark"] .spatial-worker-card.active {
 
 @media (max-width: 900px) {
   .spatial-shell {
-    padding: 6px;
-    gap: 6px;
+    padding: 0;
+    gap: 0;
+    background: var(--bg-elev);
   }
   .spatial-dock {
     display: none;
   }
+  .spatial-shell .app-shell {
+    gap: 0;
+  }
   .spatial-shell .sidebar {
-    border-radius: 0 var(--island-radius) var(--island-radius) 0;
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(82vw, 300px);
+    flex: none;
+    border-radius: 0 20px 20px 0;
+    border: 0;
+    border-right: 1px solid var(--border);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.16);
+    z-index: 40;
+    transform: translateX(-100%);
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .spatial-shell .sidebar.collapsed {
+    width: min(82vw, 300px);
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .spatial-shell .sidebar.mobile-open {
+    transform: translateX(0);
+  }
+  .spatial-shell .sidebar-backdrop {
+    z-index: 35;
+    background: rgba(20, 20, 22, 0.28);
+    backdrop-filter: blur(2px);
+  }
+  .mobile-menu-btn {
+    position: fixed;
+    top: 9px;
+    left: 10px;
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+    z-index: 30;
+    box-shadow: none;
+  }
+  .mobile-menu-btn:active {
+    background: var(--bg-hover);
+  }
+  .spatial-shell .main-area {
+    gap: 0;
+  }
+  .spatial-shell .chat-panel,
+  .spatial-shell .welcome-main,
+  .spatial-shell .settings-panel,
+  .spatial-shell .bot-panel,
+  .spatial-shell .runners-panel,
+  .spatial-shell .workbench-panel,
+  .spatial-shell .topbar {
+    border-radius: 0;
+    border: 0;
+    box-shadow: none;
+  }
+  .spatial-shell .session-toolbar,
+  .spatial-shell .topbar {
+    min-height: 50px;
+    height: 50px;
+    padding: 0 12px 0 48px;
+    background: var(--bg-elev);
+    border-bottom: 1px solid var(--border);
+  }
+  .spatial-shell .session-toolbar .topbar-subtitle {
+    display: none;
+  }
+  .spatial-shell .messages {
+    padding: 14px 14px 20px;
+    gap: 14px;
+  }
+  .spatial-shell .composer-wrap {
+    padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
+    background: var(--bg-elev);
+    border-top: 1px solid var(--border);
+  }
+  .spatial-shell .composer-box {
+    border-radius: 20px;
+    padding: 10px 12px 8px;
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 2px 10px rgba(20, 20, 22, 0.04);
+  }
+  .spatial-shell .composer-bar {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+  .spatial-shell .model-pill {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: none;
+    height: 30px;
+    padding: 0 9px;
+    font-size: 12px;
+  }
+  .spatial-shell .metrics {
+    display: none;
+  }
+  .spatial-shell .tool-btn,
+  .spatial-shell .composer-bar .primary {
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
   }
 }

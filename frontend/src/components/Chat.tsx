@@ -28,7 +28,6 @@ import {
   finishLatestToolByName,
   finishToolByCallId,
   formatDuration,
-  parseArgs,
   mapHistory,
   parseArgs,
   splitSentFiles,
@@ -39,11 +38,69 @@ import {
 } from "../chat/timeline";
 import { streamAguiRun, subscribeSessionEvents } from "../chat/stream";
 
+function IconCopy() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1.6" />
+      <path d="M10.5 5.5V3.6A1.6 1.6 0 0 0 8.9 2H3.6A1.6 1.6 0 0 0 2 3.6v5.3a1.6 1.6 0 0 0 1.6 1.6h1.9" />
+    </svg>
+  );
+}
+
+function IconCheck() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3.2 8.4 6.5 11.7 12.8 4.8" />
+    </svg>
+  );
+}
+
+function IconQuote() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M6.5 6.2H3.4a1.2 1.2 0 0 0-1.2 1.2v2.4a1.2 1.2 0 0 0 1.2 1.2h1.9a1.2 1.2 0 0 0 1.2-1.2V6.2Zm0 0c0-1.9-1-3-2.6-3.4" />
+      <path d="M13.8 6.2h-3.1a1.2 1.2 0 0 0-1.2 1.2v2.4a1.2 1.2 0 0 0 1.2 1.2h1.9a1.2 1.2 0 0 0 1.2-1.2V6.2Zm0 0c0-1.9-1-3-2.6-3.4" />
+    </svg>
+  );
+}
+
+function IconRecall() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M5.5 4.2 2.4 7.3l3.1 3.1" />
+      <path d="M2.6 7.3h6.9a4 4 0 0 1 0 8H7.2" />
+    </svg>
+  );
+}
+
+function IconRewind() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2.6 6.2A5.8 5.8 0 1 1 3 10.6" />
+      <path d="M2.4 3.2v3.2h3.2" />
+      <path d="M8 5.2v3l2 1.2" />
+    </svg>
+  );
+}
+
+function IconBranch() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="4.5" cy="3.5" r="1.7" />
+      <circle cx="4.5" cy="12.5" r="1.7" />
+      <circle cx="11.5" cy="6.2" r="1.7" />
+      <path d="M4.5 5.2v5.6" />
+      <path d="M4.5 10.8c0-2.6 7-1.6 7-2.9" />
+    </svg>
+  );
+}
+
 interface Props {
   sessionId: string;
   bot?: any;
   sessionMeta?: any;
   onOpenPrimary?: () => void;
+  onSelectSession?: (id: string) => void;
   sidebarCollapsed?: boolean;
   onExpandSidebar?: () => void;
   workbenchActive?: boolean;
@@ -163,6 +220,7 @@ export function Chat({
   bot,
   sessionMeta,
   onOpenPrimary,
+  onSelectSession,
   sidebarCollapsed = false,
   onExpandSidebar,
   workbenchActive = false,
@@ -187,6 +245,30 @@ export function Chat({
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState("");
+  const [quoted, setQuoted] = useState<{ role: "user" | "assistant"; text: string } | null>(null);
+  const quotedRef = useRef<{ role: "user" | "assistant"; text: string } | null>(null);
+  useEffect(() => {
+    quotedRef.current = quoted;
+  }, [quoted]);
+  const [recallingN, setRecallingN] = useState<number | null>(null);
+  const [recallConfirm, setRecallConfirm] = useState<{ n: number; text: string } | null>(null);
+  const [branchingId, setBranchingId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [selPop, setSelPop] = useState<{ x: number; y: number; text: string; role: "user" | "assistant" } | null>(null);
+  const logRef = useRef<HTMLDivElement | null>(null);
+  const [deployTarget, setDeployTarget] = useState<any | null>(null);
+  const [lastDeploy, setLastDeploy] = useState<any | null>(null);
+  const [deployModalOpen, setDeployModalOpen] = useState(false);
+  const [availRunners, setAvailRunners] = useState<any[]>([]);
+  const [deployDraft, setDeployDraft] = useState({
+    runner_id: "",
+    repo_url: "",
+    branch: "",
+    local_path: "",
+    port_map: "",
+    health_url: "",
+  });
+  const [deployNote, setDeployNote] = useState("");
   const [images, setImages] = useState<{ name: string; mime: string; data: string; size: number; url: string }[]>([]);
   const [files, setFiles] = useState<FileRef[]>([]);
   const [commands, setCommands] = useState<any[]>([]);
@@ -698,13 +780,23 @@ export function Chat({
 
   const submitMessage = useCallback(
     async (rawText: string, mode: "steer" | "queue", imgs = imagesRef.current, fileRefs = filesRef.current) => {
+      const q = quotedRef.current;
       const text = rawText.trim();
-      if (!text && imgs.length === 0 && fileRefs.length === 0) return;
+      if (!text && !q && imgs.length === 0 && fileRefs.length === 0) return;
       setError("");
       setSuggestion("");
       cancelSuggestion();
+      const quoteBlock = q
+        ? q.text
+            .trim()
+            .slice(0, 1200)
+            .split("\n")
+            .map((line) => `> ${line}`)
+            .join("\n")
+        : "";
+      const composedText = quoteBlock ? (text ? `${quoteBlock}\n\n${text}` : quoteBlock) : text;
       setHistoryNav((prev) => ({ list: text ? [...new Set([text, ...prev.list])].slice(0, 50) : prev.list, at: -1 }));
-      const fullText = withFiles(text, fileRefs);
+      const fullText = withFiles(composedText, fileRefs);
       const localImgs = imgs.map((i) => ({ name: i.name, mime: i.mime, data: i.data, url: i.url }));
       setItems((prev) => [
         ...prev,
@@ -718,6 +810,7 @@ export function Chat({
       ]);
       cancelDictationRef.current();           // what was dictated goes with the message, not back into the input
       setDraft("");
+      setQuoted(null);
       setImages([]);
       setFiles([]);
       setRunning(true);
@@ -1189,6 +1282,184 @@ export function Chat({
     window.dispatchEvent(new CustomEvent("freehand-open-file", { detail: { path, sessionId } }));
   };
 
+  useEffect(() => {
+    let alive = true;
+    setDeployNote("");
+    apiGet(`/api/sessions/${encodeURIComponent(sessionId)}/deploy-target`)
+      .then((res) => {
+        if (!alive) return;
+        setDeployTarget(res?.deploy_target || null);
+        setLastDeploy(res?.last_deploy || null);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setDeployTarget(null);
+        setLastDeploy(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [sessionId]);
+
+  const openDeployModal = async () => {
+    setDeployNote("");
+    setDeployDraft({
+      runner_id: deployTarget?.runner_id || "",
+      repo_url: deployTarget?.repo_url || "",
+      branch: deployTarget?.branch || "",
+      local_path: deployTarget?.local_path || "",
+      port_map: deployTarget?.port_map || "",
+      health_url: deployTarget?.health_url || "",
+    });
+    setDeployModalOpen(true);
+    try {
+      const res = await apiGet("/api/runners");
+      setAvailRunners(Array.isArray(res?.runners) ? res.runners : []);
+    } catch {
+      setAvailRunners([]);
+    }
+  };
+
+  const saveDeployTarget = async (andDeploy: boolean) => {
+    setError("");
+    setDeployNote("");
+    try {
+      const saved = await apiPost(`/api/sessions/${encodeURIComponent(sessionId)}/deploy-target`, deployDraft);
+      setDeployTarget(saved?.deploy_target || null);
+      setLastDeploy(saved?.last_deploy || null);
+      if (andDeploy) {
+        const res = await apiPost(`/api/sessions/${encodeURIComponent(sessionId)}/deploy-now`, deployDraft);
+        setDeployTarget(res?.deploy_target || saved?.deploy_target || null);
+        setLastDeploy(res?.last_deploy || null);
+        setDeployNote(`${t("Deploy job started")}: ${res?.job?.id || ""}`);
+      } else {
+        setDeployModalOpen(false);
+      }
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  const clearDeployTarget = async () => {
+    try {
+      const res = await apiPost(`/api/sessions/${encodeURIComponent(sessionId)}/deploy-target`, { clear: true });
+      setDeployTarget(res?.deploy_target || null);
+      setDeployModalOpen(false);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  const copyWithFeedback = (id: string, text: string) => {
+    void navigator.clipboard?.writeText(text);
+    setCopiedId(id);
+    window.setTimeout(() => {
+      setCopiedId((cur) => (cur === id ? null : cur));
+    }, 1500);
+  };
+
+  useEffect(() => {
+    const updateSelection = () => {
+      const container = logRef.current;
+      const sel = window.getSelection();
+      if (!container || !sel || sel.isCollapsed || sel.rangeCount === 0) {
+        setSelPop(null);
+        return;
+      }
+      const text = sel.toString().trim();
+      if (!text) {
+        setSelPop(null);
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      const ancestor = range.commonAncestorContainer;
+      if (!container.contains(ancestor)) {
+        setSelPop(null);
+        return;
+      }
+      const rect = range.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        setSelPop(null);
+        return;
+      }
+      const el = ancestor.nodeType === Node.ELEMENT_NODE ? (ancestor as Element) : ancestor.parentElement;
+      const role: "user" | "assistant" = el?.closest(".msg.user") ? "user" : "assistant";
+      const x = Math.min(window.innerWidth - 36, Math.max(36, rect.left + rect.width / 2));
+      const y = Math.max(48, rect.top - 8);
+      setSelPop({ x, y, text, role });
+    };
+    const onPointerUp = () => window.setTimeout(updateSelection, 10);
+    const onKeyUp = () => window.setTimeout(updateSelection, 10);
+    const onScroll = () => setSelPop(null);
+    document.addEventListener("mouseup", onPointerUp);
+    document.addEventListener("keyup", onKeyUp);
+    const logEl = logRef.current;
+    logEl?.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      document.removeEventListener("mouseup", onPointerUp);
+      document.removeEventListener("keyup", onKeyUp);
+      logEl?.removeEventListener("scroll", onScroll);
+    };
+  }, [sessionId]);
+
+  const branchFromTurn = async (itemId: string, turnN: number) => {
+    if (branchingId !== null) return;
+    setBranchingId(itemId);
+    setError("");
+    try {
+      const res = await apiPost(`/api/sessions/${encodeURIComponent(sessionId)}/branch`, { n: turnN });
+      if (res?.id) {
+        onSessionMetaChanged?.();
+        onSelectSession?.(res.id);
+      }
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBranchingId(null);
+    }
+  };
+
+  const quoteMessage = (role: "user" | "assistant", rawText: string) => {
+    const clean = (role === "user" ? splitSentFiles(rawText).text : rawText).trim();
+    if (!clean) return;
+    setQuoted({ role, text: clean });
+    setTimeout(() => textareaRef.current?.focus(), 0);
+  };
+
+  const recallMessage = async (n: number, originalText: string) => {
+    if (recallingN !== null) return;
+    setRecallingN(n);
+    setError("");
+    try {
+      if (stateRef.current?.busy || runningRef.current) {
+        await apiPost(`/api/sessions/${encodeURIComponent(sessionId)}/interrupt`, {}).catch(() => {});
+        await new Promise((r) => setTimeout(r, 350));
+      }
+      const res = await apiPost(`/api/sessions/${encodeURIComponent(sessionId)}/rewind`, {
+        n,
+        what: "conversation",
+      });
+      if (res?.state) setState(res.state);
+      if (Array.isArray(res?.history)) setItems(mapHistory(res.history, sessionId, ticket));
+      const restored = splitSentFiles(originalText).text.trim();
+      if (restored) {
+        setDraft(restored);
+        setTimeout(() => {
+          const el = textareaRef.current;
+          if (el) {
+            el.focus();
+            el.setSelectionRange(restored.length, restored.length);
+          }
+        }, 0);
+      }
+      onSessionMetaChanged?.();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setRecallingN(null);
+    }
+  };
+
   const renderUser = (it: Extract<Item, { kind: "user" }>) => {
     const parsed = splitSentFiles(it.text);
     const showText = parsed.text && !(it.imageCount && parsed.text === IMAGE_ONLY_TEXT);
@@ -1235,18 +1506,43 @@ export function Chat({
         </div>
         <div className="msg-actions">
           <button
-            className="mini-btn"
-            title={t("Copy")}
-            onClick={() => {
-              void navigator.clipboard?.writeText(it.text);
-            }}
+            className={`msg-icon-btn ${copiedId === it.id ? "copied" : ""}`}
+            title={copiedId === it.id ? t("Copied") : t("Copy")}
+            aria-label={t("Copy")}
+            onClick={() => copyWithFeedback(it.id, parsed.text || it.text)}
           >
-            ⧉
+            {copiedId === it.id ? <IconCheck /> : <IconCopy />}
           </button>
-          {it.n !== undefined ? (
-            <button className="mini-btn" title={t("Go back to before this message")} onClick={() => setRewindOpen(true)}>
-              ↺
+          {parsed.text ? (
+            <button
+              className="msg-icon-btn"
+              title={t("Quote")}
+              aria-label={t("Quote")}
+              onClick={() => quoteMessage("user", it.text)}
+            >
+              <IconQuote />
             </button>
+          ) : null}
+          {it.n !== undefined ? (
+            <>
+              <button
+                className="msg-icon-btn"
+                title={t("Recall message and edit")}
+                aria-label={t("Recall")}
+                disabled={recallingN !== null}
+                onClick={() => setRecallConfirm({ n: it.n!, text: it.text })}
+              >
+                <IconRecall />
+              </button>
+              <button
+                className="msg-icon-btn"
+                title={t("Go back to before this message")}
+                aria-label={t("Go back to before this message")}
+                onClick={() => setRewindOpen(true)}
+              >
+                <IconRewind />
+              </button>
+            </>
           ) : null}
         </div>
       </div>
@@ -1311,9 +1607,24 @@ export function Chat({
     );
   };
 
-  const renderItem = (it: Item) => {
+  const turnIndexFor = (idx: number): number | null => {
+    let seenUsers = 0;
+    let foundN: number | null = null;
+    for (let i = 0; i <= idx; i++) {
+      const x = items[i];
+      if (x.kind === "user") {
+        if (x.n !== undefined) foundN = x.n;
+        else foundN = seenUsers;
+        seenUsers += 1;
+      }
+    }
+    return foundN;
+  };
+
+  const renderItem = (it: Item, idx: number) => {
     if (it.kind === "user") return renderUser(it);
     if (it.kind === "assistant") {
+      const turnN = turnIndexFor(idx);
       return (
         <div className="msg assistant" key={it.id}>
           <Markdown
@@ -1327,6 +1638,37 @@ export function Chat({
           />
           {it.streaming ? <span className="cursor" /> : null}
           {it.cut ? <div className="muted small">{t("Stopped")}</div> : null}
+          {!it.streaming && it.text.trim() ? (
+            <div className="msg-actions assistant-actions">
+              <button
+                className={`msg-icon-btn ${copiedId === it.id ? "copied" : ""}`}
+                title={copiedId === it.id ? t("Copied") : t("Copy")}
+                aria-label={t("Copy")}
+                onClick={() => copyWithFeedback(it.id, it.text)}
+              >
+                {copiedId === it.id ? <IconCheck /> : <IconCopy />}
+              </button>
+              <button
+                className="msg-icon-btn"
+                title={t("Quote")}
+                aria-label={t("Quote")}
+                onClick={() => quoteMessage("assistant", it.text)}
+              >
+                <IconQuote />
+              </button>
+              {turnN !== null ? (
+                <button
+                  className="msg-icon-btn"
+                  title={t("Branch conversation from here")}
+                  aria-label={t("Branch conversation from here")}
+                  disabled={busy || branchingId !== null}
+                  onClick={() => void branchFromTurn(it.id, turnN)}
+                >
+                  <IconBranch />
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       );
     }
@@ -1396,7 +1738,6 @@ export function Chat({
     : mac
       ? t("Enter sends · ⌘Enter queues · Shift+Enter new line")
       : t("Enter sends · Ctrl+Enter queues · Shift+Enter new line");
-  const autoNote = t("Su runs every tool automatically; there is no per-call approval.");
   const micLabel = !dictation.supported
     ? t("Voice input is not supported in this browser")
     : dictation.listening
@@ -1468,6 +1809,24 @@ export function Chat({
           {state?.archived ? <span className="mini-tag">{t("Archived")}</span> : null}
         </div>
         <div className="toolbar-actions">
+          <button
+            className={`topbar-btn ${deployTarget ? "active" : ""}`}
+            onClick={() => void openDeployModal()}
+            title={
+              deployTarget
+                ? `${t("Session deploy target")}: ${deployTarget.runner_name || deployTarget.runner_id}`
+                : t("Bind deploy target machine")
+            }
+          >
+            {deployTarget ? (
+              <>
+                <span className={`worker-status-dot ${deployTarget.online ? "status-done" : ""}`} />
+                {deployTarget.runner_name || deployTarget.runner_id}
+              </>
+            ) : (
+              <>🖥 {t("Deploy target")}</>
+            )}
+          </button>
           {onToggleWorkbench ? (
             <button
               className={workbenchActive ? "topbar-btn active" : "topbar-btn"}
@@ -1604,7 +1963,7 @@ export function Chat({
           </button>
         </div>
       ) : null}
-      <div id="log" className="messages" aria-live="polite">
+      <div id="log" ref={logRef} className="messages" aria-live="polite">
         {olderCursor ? (
           <button className="ghost small load-older" disabled={loadingOlder} onClick={() => void loadOlder()}>
             {loadingOlder ? t("Loading…") : t("Load earlier messages")}
@@ -1634,7 +1993,7 @@ export function Chat({
             </div>
           </div>
         ) : null}
-        {items.map(renderItem)}
+        {items.map((it, idx) => renderItem(it, idx))}
         {busy && !items.some((it) => (it.kind === "assistant" || it.kind === "tool") && "streaming" in it && it.streaming) ? (
           <div className="working-line">
             <span className="spinner" /> {state?.stopping ? t("Stopping…") : t("Working")}
@@ -1716,6 +2075,28 @@ export function Chat({
                 <b>@{f}</b>
               </button>
             ))}
+          </div>
+        ) : null}
+        {quoted ? (
+          <div className="quoted-banner" role="note">
+            <div className="quoted-banner-body">
+              <span className="quoted-banner-label">
+                {t("Quoting")} {quoted.role === "assistant" ? t("Assistant") : t("You")}
+              </span>
+              <span className="quoted-banner-text">
+                {quoted.text.replace(/\s+/g, " ").slice(0, 140)}
+                {quoted.text.length > 140 ? "…" : ""}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="mini-btn"
+              title={t("Cancel")}
+              aria-label={t("Cancel")}
+              onClick={() => setQuoted(null)}
+            >
+              ×
+            </button>
           </div>
         ) : null}
         {images.length || files.length ? (
@@ -1824,16 +2205,12 @@ export function Chat({
               <span className="metrics-dot" aria-hidden="true" />
               <span className="metrics-text">{live.length ? live.join(" · ") : t("No usage yet")}</span>
             </button>
-            <span className="auto-badge" tabIndex={0} title={autoNote}>
-              <ShieldIcon />
-              <span className="auto-badge-text">{t("Full auto (Turbo)")}</span>
-            </span>
             <button
               type="button"
               className={`tool-btn mic-btn${dictation.listening ? " listening" : ""}`}
               disabled={!dictation.supported}
               onClick={() => {
-                heardBaseRef.current = draft;
+                if (!dictation.listening) heardBaseRef.current = draft;
                 dictation.toggle();
               }}
               aria-pressed={dictation.listening}
@@ -1920,6 +2297,142 @@ export function Chat({
             await reloadAfterAction();
           }}
         />
+      ) : null}
+      {selPop ? (
+        <button
+          type="button"
+          className="selection-quote-pop"
+          style={{ left: `${selPop.x}px`, top: `${selPop.y}px` }}
+          title={t("Quote selection")}
+          aria-label={t("Quote selection")}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            quoteMessage(selPop.role, selPop.text);
+            window.getSelection()?.removeAllRanges();
+            setSelPop(null);
+          }}
+        >
+          <IconQuote />
+        </button>
+      ) : null}
+      {deployModalOpen ? (
+        <Modal title={t("Session deploy target")} onClose={() => setDeployModalOpen(false)}>
+          <form
+            className="bot-create-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void saveDeployTarget(false);
+            }}
+          >
+            <label>
+              {t("Target machine")}
+              <select
+                value={deployDraft.runner_id}
+                onChange={(e) => setDeployDraft({ ...deployDraft, runner_id: e.target.value })}
+              >
+                <option value="">{t("— Not bound —")}</option>
+                {availRunners.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} ({r.online ? t("Online") : t("Offline")}
+                    {r.capabilities?.os ? ` · ${r.capabilities.os}/${r.capabilities.arch}` : ""})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              {t("Git repository URL (cloned/pulled on client)")}
+              <input
+                value={deployDraft.repo_url}
+                onChange={(e) => setDeployDraft({ ...deployDraft, repo_url: e.target.value })}
+                placeholder="https://github.com/user/repo.git"
+              />
+            </label>
+            <label>
+              {t("Branch (optional)")}
+              <input
+                value={deployDraft.branch}
+                onChange={(e) => setDeployDraft({ ...deployDraft, branch: e.target.value })}
+                placeholder="main"
+              />
+            </label>
+            <label>
+              {t("Or existing client local path")}
+              <input
+                value={deployDraft.local_path}
+                onChange={(e) => setDeployDraft({ ...deployDraft, local_path: e.target.value })}
+                placeholder="~/work/my-app"
+              />
+            </label>
+            <label>
+              {t("Port mapping (optional, for Dockerfile)")}
+              <input
+                value={deployDraft.port_map}
+                onChange={(e) => setDeployDraft({ ...deployDraft, port_map: e.target.value })}
+                placeholder="127.0.0.1:8080:80"
+              />
+            </label>
+            <label>
+              {t("Health check URL on client (optional)")}
+              <input
+                value={deployDraft.health_url}
+                onChange={(e) => setDeployDraft({ ...deployDraft, health_url: e.target.value })}
+                placeholder="http://127.0.0.1:8080/health"
+              />
+            </label>
+            {lastDeploy ? (
+              <div className="muted small mono">
+                {t("Last deploy")}: {lastDeploy.runner_name} · {lastDeploy.job_id} ({lastDeploy.time})
+              </div>
+            ) : null}
+            {deployNote ? <div className="card-action-status ok">{deployNote}</div> : null}
+            <div className="modal-actions">
+              {deployTarget ? (
+                <button className="ghost danger-text" type="button" onClick={() => void clearDeployTarget()}>
+                  {t("Clear binding")}
+                </button>
+              ) : null}
+              <button className="ghost" type="submit">
+                {t("Save target")}
+              </button>
+              <button
+                className="primary"
+                type="button"
+                disabled={!deployDraft.runner_id}
+                onClick={() => void saveDeployTarget(true)}
+              >
+                {t("Save & deploy now")}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      ) : null}
+      {recallConfirm ? (
+        <Modal title={t("Recall message")} onClose={() => setRecallConfirm(null)}>
+          <p className="muted" style={{ marginTop: 0 }}>
+            {t("This will remove this message and any replies after it, and place the original text back in the input box.")}
+          </p>
+          <div className="recall-preview">
+            {splitSentFiles(recallConfirm.text).text.trim().slice(0, 220) || recallConfirm.text.slice(0, 220)}
+          </div>
+          <div className="modal-actions">
+            <button className="ghost" type="button" onClick={() => setRecallConfirm(null)}>
+              {t("Cancel")}
+            </button>
+            <button
+              className="primary"
+              type="button"
+              disabled={recallingN !== null}
+              onClick={() => {
+                const target = recallConfirm;
+                setRecallConfirm(null);
+                void recallMessage(target.n, target.text);
+              }}
+            >
+              {t("Confirm recall")}
+            </button>
+          </div>
+        </Modal>
       ) : null}
       {imagePreview ? (
         <Modal title={t("Image")} onClose={() => setImagePreview(null)} wide>
