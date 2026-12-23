@@ -10,6 +10,8 @@ interface Props {
   activeId: string | null;
   activeBot: string;
   showBrand?: boolean;
+  showBotsList?: boolean;
+  newBotSignal?: number;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
   onSelect: (id: string) => void;
@@ -33,6 +35,8 @@ export function Sidebar({
   activeId,
   activeBot,
   showBrand = true,
+  showBotsList = true,
+  newBotSignal = 0,
   collapsed = false,
   onToggleCollapse,
   onSelect,
@@ -70,6 +74,13 @@ export function Sidebar({
   });
   const [botError, setBotError] = useState("");
   const [creatingBot, setCreatingBot] = useState(false);
+
+  useEffect(() => {
+    if (newBotSignal > 0) {
+      setBotError("");
+      setNewBotOpen(true);
+    }
+  }, [newBotSignal]);
 
   useEffect(() => {
     if (!query.trim()) {
@@ -311,43 +322,45 @@ export function Sidebar({
         />
       </div>
       <div className="sidebar-scroll">
-        <div className="sidebar-section bots-section">
-          <div className="section-head">
-            <span>{t("Bots")}</span>
-            <button
-              className="mini-add"
-              title={t("New bot")}
-              aria-label={t("New bot")}
-              onClick={() => {
-                setBotError("");
-                setNewBotOpen(true);
-              }}
-            >
-              ＋
-            </button>
+        {showBotsList ? (
+          <div className="sidebar-section bots-section">
+            <div className="section-head">
+              <span>{t("Bots")}</span>
+              <button
+                className="mini-add"
+                title={t("New bot")}
+                aria-label={t("New bot")}
+                onClick={() => {
+                  setBotError("");
+                  setNewBotOpen(true);
+                }}
+              >
+                ＋
+              </button>
+            </div>
+            {bots.map((b) => (
+              <button
+                key={b.id}
+                className={`bot-row ${active?.id === b.id ? "active" : ""}`}
+                data-bot-id={b.id}
+                onClick={() => {
+                  onSelectBot(b.id);
+                  setMobileOpen(false);
+                }}
+                title={b.description || b.id}
+              >
+                <BotAvatar bot={b} />
+                <span className="bot-row-name">{b.name || b.id}</span>
+                <span className="bot-row-id">{b.id}</span>
+                {b.unread ? (
+                  <span className="bot-unread" title={t("Unread messages")}>
+                    {b.unread}
+                  </span>
+                ) : null}
+              </button>
+            ))}
           </div>
-          {bots.map((b) => (
-            <button
-              key={b.id}
-              className={`bot-row ${active?.id === b.id ? "active" : ""}`}
-              data-bot-id={b.id}
-              onClick={() => {
-                onSelectBot(b.id);
-                setMobileOpen(false);
-              }}
-              title={b.description || b.id}
-            >
-              <BotAvatar bot={b} />
-              <span className="bot-row-name">{b.name || b.id}</span>
-              <span className="bot-row-id">{b.id}</span>
-              {b.unread ? (
-                <span className="bot-unread" title={t("Unread messages")}>
-                  {b.unread}
-                </span>
-              ) : null}
-            </button>
-          ))}
-        </div>
+        ) : null}
         {active ? (
           <div className="sidebar-section bot-nav" data-active-bot={active.id}>
             <div className="bot-nav-title">

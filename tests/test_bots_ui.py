@@ -83,6 +83,10 @@ def test_bot_sidebar_switching_settings_schedules_inbox_and_create_form(tmp_path
 
         page.navigate(server.address(httpd, hub))
         page.wait_for("document.querySelectorAll('.bot-row').length >= 2")
+        # Single owner on desktop: Bots live ONLY in the top floating dock, never duplicated in the left sidebar.
+        assert page.eval("document.querySelectorAll('.sidebar .bots-section').length") == 0
+        assert page.eval("document.querySelectorAll('[data-bot-id=helper]').length") == 1
+        assert page.eval("document.querySelectorAll('.spatial-dock [aria-label=\"New bot\"]').length") == 1
         assert "Default session" in page.eval("document.querySelector('.sidebar-scroll').textContent")
         assert "Helper session" not in page.eval("document.querySelector('.sidebar-scroll').textContent")
         assert "Ping" not in page.eval("document.querySelector('.bot-row[data-bot-id=helper]').textContent")
@@ -94,8 +98,8 @@ def test_bot_sidebar_switching_settings_schedules_inbox_and_create_form(tmp_path
         assert "Default session" not in page.eval("document.querySelector('.sidebar-scroll').textContent")
         assert "1" in page.eval("document.querySelector('.bot-row[data-bot-id=helper] .bot-unread')?.textContent || ''")
 
-        # new bot form: blank soul by default, creates via POST /api/bots, duplicate shows inline error
-        page.eval("document.querySelector('.bots-section .mini-add').click()")
+        # new bot form: opened from the single owner in the top dock
+        page.eval("document.querySelector('.spatial-dock [aria-label=\"New bot\"]').click()")
         page.wait_for("Boolean(document.querySelector('.bot-create-form'))")
         assert page.eval("document.querySelector('.bot-create-form textarea[name=soul]').value") == ""
         set_input(page, ".bot-create-form input[name=id]", "formbot")
@@ -106,7 +110,7 @@ def test_bot_sidebar_switching_settings_schedules_inbox_and_create_form(tmp_path
         assert json.loads((bots.bot_dir("formbot") / "bot.json").read_text())["name"] == "Form Bot"
         assert (bots.bot_dir("formbot") / "SOUL.md").read_text() == ""
         page.wait_for("!document.querySelector('.bot-create-form')")
-        page.eval("document.querySelector('.bots-section .mini-add').click()")
+        page.eval("document.querySelector('.spatial-dock [aria-label=\"New bot\"]').click()")
         page.wait_for("Boolean(document.querySelector('.bot-create-form'))")
         set_input(page, ".bot-create-form input[name=id]", "default")
         page.eval("document.querySelector('.bot-create-form').requestSubmit()")

@@ -90,6 +90,8 @@ function AppInner() {
   const [pendingWorkbenchFile, setPendingWorkbenchFile] = useState<{ sessionId: string; path: string } | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [isWide, setIsWide] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 1100 : true));
+  const [showDock, setShowDock] = useState(() => (typeof window !== "undefined" ? window.innerWidth > 900 : true));
+  const [newBotSignal, setNewBotSignal] = useState(0);
   const [workbenchSplitOpen, setWorkbenchSplitOpen] = useState(false);
   const [workbenchWidth, setWorkbenchWidth] = useState<number>(42);
   const [draggingSplit, setDraggingSplit] = useState(false);
@@ -101,7 +103,10 @@ function AppInner() {
   }, []);
 
   useEffect(() => {
-    const onResize = () => setIsWide(window.innerWidth >= 1100);
+    const onResize = () => {
+      setIsWide(window.innerWidth >= 1100);
+      setShowDock(window.innerWidth > 900);
+    };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
@@ -454,17 +459,31 @@ function AppInner() {
                     <button
                       key={b.id}
                       type="button"
-                      className={`spatial-bot-pill ${isActive ? "active" : ""}`}
+                      data-bot-id={b.id}
+                      className={`bot-row spatial-bot-pill ${isActive ? "active" : ""}`}
                       onClick={() => selectBot(b.id)}
                       title={b.description || b.name || b.id}
                     >
                       <BotAvatar bot={b} size={22} />
-                      <span>{b.name || b.id}</span>
-                      {b.unread ? <span className="spatial-unread-dot" aria-label={t("Unread messages")} /> : null}
+                      <span className="spatial-bot-name">{b.name || b.id}</span>
+                      {b.unread ? (
+                        <span className="bot-unread spatial-unread-pill" title={t("Unread messages")}>
+                          {b.unread}
+                        </span>
+                      ) : null}
                     </button>
                   );
                 })}
               </div>
+              <button
+                type="button"
+                className="spatial-add-bot"
+                title={t("New bot")}
+                aria-label={t("New bot")}
+                onClick={() => setNewBotSignal((n) => n + 1)}
+              >
+                ＋
+              </button>
             </>
           ) : null}
         </div>
@@ -498,7 +517,9 @@ function AppInner() {
           overview={overview}
           activeId={activeId}
           activeBot={activeBot}
-          showBrand={!isWide}
+          showBrand={!showDock}
+          showBotsList={!showDock}
+          newBotSignal={newBotSignal}
           collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
         onSelect={selectSession}

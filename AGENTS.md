@@ -58,3 +58,11 @@ When changing `desktop/`, run `python3 ../.github/scripts/npm_audit.py`, `npm ru
 - Commit only your own changes; leave unrelated or pre-existing changes untouched unless explicitly asked to
   include them.
 - Do not push or tag unless asked.
+
+## Enforcement Table
+
+| Rule | Enforced by |
+| --- | --- |
+| Desktop UI has one owner per surface: `.spatial-dock` owns Bots, `SuLogo`, and global `Workbench`/`Nodes`/`Settings`; `Sidebar` owns the active Bot's workspace only (no duplicate `.bots-section` on desktop). | `Sidebar` props (`showBrand`, `showBotsList`) + `tests/test_bots_ui.py::test_bot_sidebar_switching_settings_schedules_inbox_and_create_form` |
+| Brand title is `Su` and server-side `_themed_page` handles pre-existing `data-theme` attributes cleanly. | `tests/test_server.py` (`test_only_the_page_that_holds_the_token_is_answered`, `test_the_page_comes_in_the_chosen_theme_before_any_script_runs`) |
+| Built-in Bot system prompt is read-only, injected in `<bot_system>`, and never written into new `SOUL.md` files; legacy template sections are stripped non-destructively. | `bots.system_prompt` + `bots.strip_legacy_system_prompt` + `tests/test_bots.py` (`test_empty_soul_*`, `test_custom_soul_*`, `test_legacy_soul_*`, `test_bot_system_prompt_*`) |
