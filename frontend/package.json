@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "check:ui": "node scripts/check-ui-invariants.mjs",
+    "build": "node scripts/check-ui-invariants.mjs && tsc --noEmit && vite build",
     "generate:jsonrender-prompt": "node scripts/generate-jsonrender-prompt.mjs"
   },
   "dependencies": {

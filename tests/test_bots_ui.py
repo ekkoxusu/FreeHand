@@ -408,3 +408,58 @@ def test_render_ui_create_bot_card_shows_inline_error_on_failure(tmp_path, isola
     finally:
         stop(httpd)
         srv.close()
+
+
+def test_spatial_dock_and_island_layout_invariants(tmp_path, isolated_home, page):
+    """Formal computed-geometry checks preventing legacy CSS leaks (e.g. .bot-row width:100%, .bot-nav borders)."""
+    for i in range(1, 4):
+        bots.create_bot(f"bot-{i}", name=f"Bot {i}")
+    httpd, hub = server.make_server(tmp_path, 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        page.navigate(server.address(httpd, hub))
+        page.wait_for("document.querySelectorAll('.spatial-bot-pill').length >= 4")
+        report = page.eval("""(() => {
+            const pills = [...document.querySelectorAll('.spatial-bot-pill')].map(el => {
+                const r = el.getBoundingClientRect();
+                return { id: el.dataset.botId, left: r.left, right: r.right, top: r.top, width: r.width, height: r.height };
+            });
+            const group = document.querySelector('.spatial-pill-group').getBoundingClientRect();
+            const actions = document.querySelector('.spatial-dock .topbar-actions').getBoundingClientRect();
+            const icons = document.querySelector('.spatial-head-icons');
+            const iconsStyle = icons ? getComputedStyle(icons) : null;
+            return {
+                pills,
+                groupRight: group.right,
+                actionsLeft: actions.left,
+                iconsBorderTop: iconsStyle ? iconsStyle.borderTopWidth : null,
+                iconsBorderBottom: iconsStyle ? iconsStyle.borderBottomWidth : null,
+                sidebarBotsCount: document.querySelectorAll('.sidebar .bots-section').length,
+                newBotButtons: document.querySelectorAll('.spatial-dock [aria-label="New bot"]').length,
+                autoBadgeCount: document.querySelectorAll('.auto-badge').length,
+            };
+        })()""")
+
+        pills = report["pills"]
+        assert len(pills) >= 4
+        # No pill may stretch like legacy `.bot-row { width: 100% }`.
+        for p in pills:
+            assert 40 <= p["width"] < 220, f"unexpected bot pill width: {p}"
+        # All pills must align on a single horizontal row without overlapping.
+        tops = [p["top"] for p in pills]
+        assert max(tops) - min(tops) <= 2, f"bot pills wrapped across rows: {pills}"
+        for prev, curr in zip(pills, pills[1:]):
+            assert prev["right"] <= curr["left"] + 1, f"bot pills overlapped: {prev} vs {curr}"
+        # Dock left pill group must not collide with right action pills.
+        assert report["groupRight"] <= report["actionsLeft"] + 1, report
+        # Left island header icons must stay completely borderless.
+        assert report["iconsBorderTop"] == "0px", report
+        assert report["iconsBorderBottom"] == "0px", report
+        # Single desktop ownership & removed Full auto badge.
+        assert report["sidebarBotsCount"] == 0
+        assert report["newBotButtons"] == 1
+        assert report["autoBadgeCount"] == 0
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd)
