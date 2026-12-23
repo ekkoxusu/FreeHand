@@ -1167,12 +1167,17 @@ def context_block(cwd: Path, max_chars: int = 40000, project: bool = True,
     Nothing is added for what is not there, so a session without these files starts as it always did."""
     bot_info = bots.get_bot(bot) if bot else None
     parts = [f"<environment>\n{environment(cwd, bot)}\n</environment>"]
+    if bot_info:
+        parts.append(f"<bot_system>\n{bots.system_prompt(bot_info, command=own_command())}\n</bot_system>")
     mine = user_file()
     if bot_info:
         sources = [(mine, _limited(mine, max_chars))] if mine else []
         soul = bots.soul_path(bot_info["id"])
-        if soul.is_file():
-            sources.append((soul, _limited(soul, max_chars)))
+        soul_body = bots.soul_text(bot_info["id"])
+        if soul_body.strip():
+            if len(soul_body) > max_chars:
+                soul_body = soul_body[:max_chars] + "\n…[truncated]"
+            sources.append((soul, soul_body))
         if sources:
             text = "\n\n".join(body for _, body in sources)
             if len(text) > max_chars:

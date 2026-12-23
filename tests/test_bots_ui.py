@@ -94,16 +94,17 @@ def test_bot_sidebar_switching_settings_schedules_inbox_and_create_form(tmp_path
         assert "Default session" not in page.eval("document.querySelector('.sidebar-scroll').textContent")
         assert "1" in page.eval("document.querySelector('.bot-row[data-bot-id=helper] .bot-unread')?.textContent || ''")
 
-        # new bot form: prefilled soul, creates via POST /api/bots, duplicate shows inline error
+        # new bot form: blank soul by default, creates via POST /api/bots, duplicate shows inline error
         page.eval("document.querySelector('.bots-section .mini-add').click()")
         page.wait_for("Boolean(document.querySelector('.bot-create-form'))")
-        assert page.eval("document.querySelector('.bot-create-form textarea[name=soul]').value.length") > 20
+        assert page.eval("document.querySelector('.bot-create-form textarea[name=soul]').value") == ""
         set_input(page, ".bot-create-form input[name=id]", "formbot")
         set_input(page, ".bot-create-form input[name=name]", "Form Bot")
         set_input(page, ".bot-create-form input[name=description]", "made in a form")
         page.eval("document.querySelector('.bot-create-form').requestSubmit()")
         page.wait_for("Boolean(document.querySelector('.bot-row[data-bot-id=formbot]'))")
         assert json.loads((bots.bot_dir("formbot") / "bot.json").read_text())["name"] == "Form Bot"
+        assert (bots.bot_dir("formbot") / "SOUL.md").read_text() == ""
         page.wait_for("!document.querySelector('.bot-create-form')")
         page.eval("document.querySelector('.bots-section .mini-add').click()")
         page.wait_for("Boolean(document.querySelector('.bot-create-form'))")

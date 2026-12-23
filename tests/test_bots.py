@@ -117,3 +117,60 @@ def test_memory_tools_only_touch_the_bots_own_files(tmp_path, isolated_home):
     with pytest.raises(bots.BotError):
         bots.memory_file("writer", "memory/../bot.json")
     assert [f["name"] for f in bots.memory_files("writer")] == ["MEMORY.md", "memory/topic.md"]
+
+
+def test_empty_soul_auto_injects_bot_system_prompt(isolated_home):
+    bots.ensure_default()
+    assert (bots.bot_dir("default") / "SOUL.md").read_text(encoding="utf-8") == ""
+    assert bots.soul_text("default") == ""
+
+    bot = bots.create_bot("clean", name="Clean Bot", description="Handles ops")
+    assert (bots.bot_dir("clean") / "SOUL.md").read_text(encoding="utf-8") == ""
+    block = session.context_block(bots.workspace(bot), bot="clean", project=False)
+    assert "<bot_system>" in block and "</bot_system>" in block
+    assert "Clean Bot" in block and "Handles ops" in block
+    assert "memory_write(file, content, mode)" in block
+    assert "dispatch_session(" in block
+    assert "<user_instructions" not in block
+
+
+def test_custom_soul_coexists_with_bot_system_without_truncating_system(isolated_home):
+    isolated_home.mkdir(parents=True, exist_ok=True)
+    (isolated_home / "AGENTS.md").write_text("G" * 200, encoding="utf-8")
+    bot = bots.create_bot("longsoul", name="Long Soul", soul="S" * 200)
+    block = session.context_block(bots.workspace(bot), bot="longsoul", project=False, max_chars=120)
+    assert "<bot_system>" in block
+    assert "dispatch_session(" in block and "memory_write(file, content, mode)" in block
+    assert "<user_instructions" in block and "…[truncated]" in block
+    assert block.index("<bot_system>") < block.index("<user_instructions")
+
+
+def test_legacy_soul_templates_are_deduplicated_without_hurting_custom_content(isolated_home):
+    bot = bots.create_bot("legacy", name="Legacy", description="Old bot")
+    # 1. Legacy template + custom tail
+    (bots.bot_dir("legacy") / "SOUL.md").write_text(
+        "# legacy\n\nYou are legacy (bot id: `legacy`).\nOld bot\n\n"
+        "## Memory\n\n- Keep durable facts in `MEMORY.md`.\n- Use `memory_write` and `memory_search`.\n\n"
+        "## Tools\n\n- `freehand mcp tools bots` lists its tools.\n- Talk with `send_message` and `schedule_list`.\n\n"
+        "## Primary & Worker Sessions\n\n- Your primary session delegates via `dispatch_session` and `session_list`.\n\n"
+        "## Style\n\nAlways reply in concise Chinese.\n",
+        encoding="utf-8",
+    )
+    assert bots.soul_text("legacy") == "## Style\n\nAlways reply in concise Chinese."
+    block = session.context_block(bots.workspace(bot), bot="legacy", project=False)
+    assert block.count("memory_write") == 1
+    assert block.count("dispatch_session") == 1
+    assert "Always reply in concise Chinese." in block
+
+    # 2. Pure custom SOUL with same headings must remain 100% intact
+    custom = "# Analyst\n\n## Memory\n\nTrack quarterly revenue YoY.\n\n## Tools\n\nUse pandas.\n"
+    bots.write_soul("legacy", custom)
+    assert bots.soul_text("legacy") == custom
+
+
+def test_bot_system_prompt_syncs_after_rename_and_description_update(isolated_home):
+    bot = bots.create_bot("renameme", name="Before Name", description="Old desc")
+    bots.update_bot("renameme", {"name": "After Name", "description": "Fresh desc"})
+    block = session.context_block(bots.workspace(bot), bot="renameme", project=False)
+    assert "After Name" in block and "Fresh desc" in block
+    assert "Before Name" not in block and "Old desc" not in block

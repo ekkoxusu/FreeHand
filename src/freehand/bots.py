@@ -19,11 +19,10 @@ BOT_SUBDIRS = ("memory", "skills", "commands", "schedules", "tools", "workspace"
 AVATAR_MAX_BYTES = 2 * 1024 * 1024
 AVATAR_MIME_EXT = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 AVATAR_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
-SOUL_TEMPLATE = """# {name}
+SYSTEM_PROMPT_TEMPLATE = """# {name}
 
 You are {name} (bot id: `{id}`).
-{description}
-
+{description_line}
 ## Memory
 
 - Keep durable facts, preferences and decisions in `MEMORY.md`; keep longer topic notes in `memory/<topic>.md`.
@@ -33,7 +32,7 @@ You are {name} (bot id: `{id}`).
 ## Tools
 
 - The built-in `bots` MCP server is always available:
-  `freehand mcp tools bots` lists its tools, `freehand mcp call bots <tool> '<JSON>'` calls one.
+  `{command} mcp tools bots` lists its tools, `{command} mcp call bots <tool> '<JSON>'` calls one.
 - Talk to other bots with `send_message`, `inbox`, `read_thread`, `reply` and `call_bot`.
 - Manage your own scheduled tasks with `schedule_list`, `schedule_add`, `schedule_remove`, `schedule_toggle`
   and `schedule_run_now` (times are in Asia/Shanghai, UTC+8).
@@ -42,8 +41,55 @@ You are {name} (bot id: `{id}`).
   worker session using `dispatch_session(task, title, cwd, worktree, wait, notify_parent)`. You can monitor
   or follow up on dispatched sessions with `session_list`, `session_read`, and `session_send`. Completed
   worker sessions automatically report their result back to the primary session.
-- Your `tools/` directory is on PATH; skills live in `skills/`, commands in `commands/`.
-"""
+- Your `tools/` directory is on PATH; skills live in `skills/`, commands in `commands/`."""
+
+_LEGACY_SECTION_FINGERPRINTS: dict[str, tuple[str, ...]] = {
+    "memory": ("memory_write", "memory_search", "MEMORY.md"),
+    "tools": ("freehand mcp tools bots", "schedule_list", "send_message"),
+    "primary & worker sessions": ("dispatch_session", "session_list", "primary session"),
+}
+_LEGACY_HEADER_RE = re.compile(
+    r"#\s+[^\n]+\n+(?:You are [^\n]+\(bot id: `[^`]+`\)\.(?:\n[^\n]*)?|You are a helpful (?:Su|Freehand) bot\.)"
+)
+
+
+def system_prompt(bot: dict[str, Any], *, command: str = "freehand") -> str:
+    """Built-in read-only system prompt injected automatically on every bot session."""
+    bot_id = str(bot.get("id") or "default")
+    name = str(bot.get("name") or bot_id)
+    desc = str(bot.get("description") or "").strip()
+    description_line = f"{desc}\n" if desc else ""
+    return SYSTEM_PROMPT_TEMPLATE.format(
+        name=name,
+        id=bot_id,
+        description_line=description_line,
+        command=command or "freehand",
+    ).strip()
+
+
+def strip_legacy_system_prompt(text: str) -> str:
+    """Non-destructively strip unmodified legacy system template sections from an existing SOUL.md."""
+    if not text or not text.strip():
+        return ""
+    sections = re.split(r"(?m)^(?=##\s+)", text)
+    kept: list[str] = []
+    stripped_any = False
+    for idx, sec in enumerate(sections):
+        if idx == 0:
+            kept.append(sec)
+            continue
+        first_line, _, _ = sec.partition("\n")
+        heading = first_line.lstrip("#").strip().lower()
+        fps = _LEGACY_SECTION_FINGERPRINTS.get(heading)
+        if fps and sum(1 for fp in fps if fp in sec) >= 2:
+            stripped_any = True
+            continue
+        kept.append(sec)
+    if stripped_any and kept and _LEGACY_HEADER_RE.fullmatch(kept[0].strip()):
+        kept[0] = ""
+    if not stripped_any:
+        return text
+    return "\n\n".join(part.strip() for part in kept if part.strip())
 
 
 class BotError(ValueError):
@@ -106,10 +152,7 @@ def _init_bot(bot_id: str, data: dict[str, Any], soul: str | None) -> dict[str, 
     for sub in BOT_SUBDIRS:
         (d / sub).mkdir(parents=True, exist_ok=True)
     _write_json(d / "bot.json", data)
-    if soul is None:
-        soul = SOUL_TEMPLATE.format(name=data.get("name") or bot_id, id=bot_id,
-                                    description=data.get("description") or "")
-    (d / "SOUL.md").write_text(soul, encoding="utf-8")
+    (d / "SOUL.md").write_text("" if soul is None else str(soul), encoding="utf-8")
     if not (d / "MEMORY.md").exists():
         (d / "MEMORY.md").write_text("", encoding="utf-8")
     return _bot_info(bot_id, data)
@@ -349,9 +392,10 @@ def soul_path(bot_id: str) -> Path:
 
 def soul_text(bot_id: str) -> str:
     try:
-        return soul_path(bot_id).read_text(encoding="utf-8", errors="replace")
+        raw = soul_path(bot_id).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
+    return strip_legacy_system_prompt(raw)
 
 
 def write_soul(bot_id: str, text: str) -> None:

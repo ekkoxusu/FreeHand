@@ -26,20 +26,6 @@ interface Props {
   onLanguage: (lang: "en" | "zh") => void;
 }
 
-const NEW_SOUL = `# Bot
-
-You are a helpful Su bot.
-
-## Memory
-- Keep durable facts in MEMORY.md; use memory_write and memory_search.
-- Keep topic notes in memory/<topic>.md.
-
-## Tools
-- The built-in bots MCP server is always available: \`freehand mcp tools bots\`.
-- Use send_message / inbox / reply / call_bot to talk to other bots.
-- Manage scheduled tasks with schedule_list / schedule_add / schedule_remove / schedule_toggle / schedule_run_now.
-`;
-
 export function Sidebar({
   overview,
   activeId,
@@ -76,7 +62,7 @@ export function Sidebar({
     description: "",
     model: "",
     workspace: "",
-    soul: NEW_SOUL,
+    soul: "",
   });
   const [botError, setBotError] = useState("");
   const [creatingBot, setCreatingBot] = useState(false);
@@ -154,7 +140,7 @@ export function Sidebar({
       const res = await apiPost("/api/bots", body);
       const id = res?.bot?.id || botForm.id.trim();
       setNewBotOpen(false);
-      setBotForm({ id: "", name: "", description: "", model: "", workspace: "", soul: NEW_SOUL });
+      setBotForm({ id: "", name: "", description: "", model: "", workspace: "", soul: "" });
       onBotCreated(id);
     } catch (err) {
       setBotError(errorText(err));
