@@ -287,24 +287,61 @@ export function Sidebar({
           <span className="spatial-island-title">{lang === "zh" ? "当前工作空间" : "Workspace"}</span>
         )}
         <span style={{ flex: 1 }} />
-        <button
-          className="icon-btn small-text"
-          title={t("Language")}
-          onClick={() => onLanguage(lang === "zh" ? "en" : "zh")}
-        >
-          {lang === "zh" ? "EN" : "中"}
-        </button>
-        <button className="icon-btn" title={t("Refresh")} onClick={onRefresh}>
-          ↻
-        </button>
+        {active ? (
+          <div className="spatial-head-icons bot-nav" data-active-bot={active.id}>
+            <button
+              type="button"
+              className="spatial-icon-btn"
+              title={t("Schedules")}
+              aria-label={t("Schedules")}
+              onClick={() => onOpenBot(active.id, "schedules")}
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="8" cy="8" r="6" />
+                <path d="M8 4.8V8l2.2 1.4" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="spatial-icon-btn"
+              title={active.unread ? `${t("Inbox")} (${active.unread})` : t("Inbox")}
+              aria-label={t("Inbox")}
+              onClick={() => onOpenBot(active.id, "inbox")}
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M2.2 8.8 3.6 3.8A1 1 0 0 1 4.6 3h6.8a1 1 0 0 1 1 .8l1.4 5v3.2a1 1 0 0 1-1 1H3.2a1 1 0 0 1-1-1V8.8Z" />
+                <path d="M2.2 8.8h3.3l1.1 1.7h2.8l1.1-1.7h3.3" />
+              </svg>
+              {active.unread ? <span className="spatial-icon-dot" /> : null}
+            </button>
+            <button
+              type="button"
+              className="spatial-icon-btn"
+              title={t("Bot settings")}
+              aria-label={t("Bot settings")}
+              onClick={() => onOpenBot(active.id, "general")}
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" />
+                <circle cx="5.5" cy="4.5" r="1.4" fill="var(--bg-sidebar)" />
+                <circle cx="10.5" cy="8" r="1.4" fill="var(--bg-sidebar)" />
+                <circle cx="6.5" cy="11.5" r="1.4" fill="var(--bg-sidebar)" />
+              </svg>
+            </button>
+          </div>
+        ) : null}
+        {active && onToggleCollapse ? <span className="spatial-head-sep" aria-hidden="true" /> : null}
         {onToggleCollapse ? (
           <button
-            className="icon-btn"
+            type="button"
+            className="spatial-icon-btn"
             title={t("Collapse sidebar")}
             aria-label={t("Collapse sidebar")}
             onClick={onToggleCollapse}
           >
-            ⟨
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M10 3.5 5.5 8l4.5 4.5" />
+            </svg>
           </button>
         ) : null}
       </div>
@@ -398,20 +435,6 @@ export function Sidebar({
                   <div className="spatial-primary-desc">
                     {active.description || active.name || active.id}
                   </div>
-                </button>
-              </div>
-            ) : null}
-            {active ? (
-              <div className="spatial-bot-actions bot-nav" data-active-bot={active.id}>
-                <button className="spatial-chip-btn" onClick={() => onOpenBot(active.id, "schedules")}>
-                  {t("Schedules")}
-                </button>
-                <button className="spatial-chip-btn" onClick={() => onOpenBot(active.id, "inbox")}>
-                  {t("Inbox")}
-                  {active.unread ? ` (${active.unread})` : ""}
-                </button>
-                <button className="spatial-chip-btn" onClick={() => onOpenBot(active.id, "general")}>
-                  {t("Bot settings")}
                 </button>
               </div>
             ) : null}

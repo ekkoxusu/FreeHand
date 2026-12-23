@@ -4444,6 +4444,52 @@ html[data-theme="dark"] {
   font-weight: 600;
   color: var(--text);
   letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.spatial-head-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.spatial-head-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border-strong);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.spatial-icon-btn {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.spatial-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.spatial-icon-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--glow-start);
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
 }
 
 .spatial-primary-wrap {
