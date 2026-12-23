@@ -439,3 +439,21 @@ def test_async_ask_auto_replies_with_the_final_text(tmp_path, isolated_home):
         httpd.shutdown()
         httpd.server_close()
         srv.close()
+
+
+def test_reorder_bots_api(tmp_path, isolated_home):
+    httpd, hub = server.make_server(tmp_path, 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        bots.create_bot("alpha")
+        bots.create_bot("beta")
+        status, data = _request(base, hub.token, "/api/bots/reorder", {"ids": ["beta", "default", "alpha"]})
+        assert status == 200
+        assert [b["id"] for b in data["bots"][:3]] == ["beta", "default", "alpha"]
+        status, listed = _request(base, hub.token, "/api/bots")
+        assert status == 200
+        assert [b["id"] for b in listed["bots"][:3]] == ["beta", "default", "alpha"]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

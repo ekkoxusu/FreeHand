@@ -167,6 +167,8 @@ def _bot_info(bot_id: str, data: dict[str, Any]) -> dict[str, Any]:
     info["path"] = str(bot_dir(bot_id))
     info["has_avatar"] = avatar_info(bot_id) is not None
     info["primary_session_id"] = data.get("primary_session_id") or None
+    if isinstance(data.get("order"), int) and not isinstance(data.get("order"), bool):
+        info["order"] = data["order"]
     return info
 
 
@@ -263,16 +265,50 @@ def find_bot(bot_id: str) -> dict[str, Any] | None:
     return _bot_info(bot_id, data) if data is not None else None
 
 
+def _sort_key(info: dict[str, Any]) -> tuple[int, bool, str]:
+    raw = info.get("order")
+    has_order = isinstance(raw, int) and not isinstance(raw, bool)
+    return (raw if has_order else 999999, info["id"] != "default", info["id"])
+
+
 def list_bots() -> list[dict[str, Any]]:
     ensure_default()
     root = bots_dir()
     found = []
-    for d in sorted(root.iterdir(), key=lambda p: (p.name != "default", p.name)):
+    for d in root.iterdir():
         if d.is_dir() and not d.is_symlink() and valid_id(d.name):
             data = _read(d.name)
             if data is not None:
                 found.append(_bot_info(d.name, data))
+    found.sort(key=_sort_key)
     return found
+
+
+def reorder_bots(ids: list[str]) -> list[dict[str, Any]]:
+    """Persist explicit display order in each bot's bot.json; omitted existing bots stay at the end."""
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise BotError("ids must be a list of bot ids.")
+    current = list_bots()
+    existing_ids = [b["id"] for b in current]
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for raw in ids:
+        bid = raw.strip()
+        if not bid or bid in seen:
+            continue
+        if bid not in existing_ids:
+            raise BotError(f"Unknown bot {bid!r}.")
+        seen.add(bid)
+        ordered.append(bid)
+    for bid in existing_ids:
+        if bid not in seen:
+            ordered.append(bid)
+    for idx, bid in enumerate(ordered):
+        data = _read(bid) or {}
+        if data.get("order") != idx:
+            data["order"] = idx
+            _write_json(bot_dir(bid) / "bot.json", data)
+    return list_bots()
 
 
 def _check_workspace(value: Any) -> str:

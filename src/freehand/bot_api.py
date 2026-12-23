@@ -365,6 +365,10 @@ class BotAPI:
         """Handle POST ``/api/bots/*`` and ``/api/a2a/*`` routes; returns JSON dict or ``None`` if unmatched."""
         if parts == ["api", "bots"]:
             return self.create(data)
+        if parts == ["api", "bots", "reorder"]:
+            ids = data.get("ids")
+            ordered = bots.reorder_bots(ids if isinstance(ids, list) else [])
+            return {"bots": [self.summary(b) for b in ordered]}
         if len(parts) == 3 and parts[:2] == ["api", "bots"]:
             fields = {
                 k: data[k]

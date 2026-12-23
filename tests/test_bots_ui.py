@@ -49,6 +49,13 @@ def stop(httpd):
     httpd.server_close()
 
 
+def goto_en(page, url: str):
+    """Load `url` with English UI locale so assertions on English labels are deterministic."""
+    page.navigate(url)
+    page.eval("localStorage.setItem('freehand.language', 'en')")
+    page.navigate(url)
+
+
 def test_bot_sidebar_switching_settings_schedules_inbox_and_create_form(tmp_path, isolated_home, page):
     session.save_setting("mcp_servers", {"files": {"command": "true"}})
     session.set_trust(tmp_path, True)
@@ -81,12 +88,12 @@ def test_bot_sidebar_switching_settings_schedules_inbox_and_create_form(tmp_path
         hub.a2a.send_message("default", "helper", type="ask", subject="Ping", body="hello helper")
         assert hub.a2a.wait_idle()
 
-        page.navigate(server.address(httpd, hub))
+        goto_en(page, server.address(httpd, hub))
         page.wait_for("document.querySelectorAll('.bot-row').length >= 2")
         # Single owner on desktop: Bots live ONLY in the top floating dock, never duplicated in the left sidebar.
         assert page.eval("document.querySelectorAll('.sidebar .bots-section').length") == 0
         assert page.eval("document.querySelectorAll('[data-bot-id=helper]').length") == 1
-        assert page.eval("document.querySelectorAll('.spatial-dock [aria-label=\"New bot\"]').length") == 1
+        assert page.eval("document.querySelectorAll('.spatial-dock .spatial-add-bot').length") == 1
         assert "Default session" in page.eval("document.querySelector('.sidebar-scroll').textContent")
         assert "Helper session" not in page.eval("document.querySelector('.sidebar-scroll').textContent")
         assert "Ping" not in page.eval("document.querySelector('.bot-row[data-bot-id=helper]').textContent")
@@ -99,7 +106,7 @@ def test_bot_sidebar_switching_settings_schedules_inbox_and_create_form(tmp_path
         assert "1" in page.eval("document.querySelector('.bot-row[data-bot-id=helper] .bot-unread')?.textContent || ''")
 
         # new bot form: opened from the single owner in the top dock
-        page.eval("document.querySelector('.spatial-dock [aria-label=\"New bot\"]').click()")
+        page.eval("document.querySelector('.spatial-dock .spatial-add-bot').click()")
         page.wait_for("Boolean(document.querySelector('.bot-create-form'))")
         assert page.eval("document.querySelector('.bot-create-form textarea[name=soul]').value") == ""
         set_input(page, ".bot-create-form input[name=id]", "formbot")
@@ -110,7 +117,7 @@ def test_bot_sidebar_switching_settings_schedules_inbox_and_create_form(tmp_path
         assert json.loads((bots.bot_dir("formbot") / "bot.json").read_text())["name"] == "Form Bot"
         assert (bots.bot_dir("formbot") / "SOUL.md").read_text() == ""
         page.wait_for("!document.querySelector('.bot-create-form')")
-        page.eval("document.querySelector('.spatial-dock [aria-label=\"New bot\"]').click()")
+        page.eval("document.querySelector('.spatial-dock .spatial-add-bot').click()")
         page.wait_for("Boolean(document.querySelector('.bot-create-form'))")
         set_input(page, ".bot-create-form input[name=id]", "default")
         page.eval("document.querySelector('.bot-create-form').requestSubmit()")
@@ -122,7 +129,7 @@ def test_bot_sidebar_switching_settings_schedules_inbox_and_create_form(tmp_path
         # open helper's settings panel
         page.eval("document.querySelector('.bot-row[data-bot-id=helper]').click()")
         page.wait_for("document.querySelector('.bot-nav')?.dataset.activeBot === 'helper'")
-        page.eval("document.querySelector('.bot-nav button[aria-label=\"Bot settings\"]').click()")
+        page.eval("document.querySelectorAll('.bot-nav button')[2].click()")
         page.wait_for("Boolean(document.querySelector('.bot-panel[data-bot-panel=helper]'))")
         page.wait_for("Boolean(document.querySelector('.bot-general-form input[name=name]'))")
         set_input(page, ".bot-general-form input[name=name]", "Helper Renamed")
@@ -199,7 +206,7 @@ def test_bot_sidebar_switching_settings_schedules_inbox_and_create_form(tmp_path
         page.wait_for("!document.querySelector('.bot-row[data-bot-id=helper]')")
         assert not (bots.bot_dir("helper") / "bot.json").exists()
         page.eval("document.querySelector('.bot-row[data-bot-id=default]').click()")
-        page.eval("document.querySelector('.bot-nav button[aria-label=\"Bot settings\"]').click()")
+        page.eval("document.querySelectorAll('.bot-nav button')[2].click()")
         page.wait_for("Boolean(document.querySelector('.bot-general-form'))")
         assert page.eval("[...document.querySelectorAll('.bot-general-form button')].find(b => b.textContent.includes('Delete bot')).disabled")
         assert not page.exceptions, page.exceptions
@@ -226,7 +233,7 @@ def test_bot_avatar_sidebar_fallback_upload_error_and_remove(tmp_path, isolated_
     httpd, hub = server.make_server(tmp_path, 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
-        page.navigate(server.address(httpd, hub))
+        goto_en(page, server.address(httpd, hub))
         page.wait_for("document.querySelectorAll('.bot-row').length >= 3")
         # no avatar: stable-colour fallback with the display-name's first character
         assert page.eval("document.querySelector('.bot-row[data-bot-id=alpha] .bot-avatar').tagName") == "SPAN"
@@ -246,7 +253,7 @@ def test_bot_avatar_sidebar_fallback_upload_error_and_remove(tmp_path, isolated_
         page.eval("document.querySelector('.bot-row[data-bot-id=alpha]').click()")
         page.wait_for("document.querySelector('.bot-nav')?.dataset.activeBot === 'alpha'")
         assert page.eval("document.querySelector('.bot-row.active[data-bot-id=alpha] .bot-avatar')?.tagName") == "SPAN"
-        page.eval("document.querySelector('.bot-nav button[aria-label=\"Bot settings\"]').click()")
+        page.eval("document.querySelectorAll('.bot-nav button')[2].click()")
         page.wait_for("Boolean(document.querySelector('.bot-panel[data-bot-panel=alpha] .bot-avatar-editor input[type=file]'))")
         assert page.eval("document.querySelector('.bot-avatar-editor .bot-avatar').tagName") == "SPAN"
         assert page.eval("document.querySelector('.bot-avatar-editor input[type=file]').disabled") is False
@@ -435,7 +442,7 @@ def test_spatial_dock_and_island_layout_invariants(tmp_path, isolated_home, page
                 iconsBorderTop: iconsStyle ? iconsStyle.borderTopWidth : null,
                 iconsBorderBottom: iconsStyle ? iconsStyle.borderBottomWidth : null,
                 sidebarBotsCount: document.querySelectorAll('.sidebar .bots-section').length,
-                newBotButtons: document.querySelectorAll('.spatial-dock [aria-label="New bot"]').length,
+                newBotButtons: document.querySelectorAll('.spatial-dock .spatial-add-bot').length,
                 autoBadgeCount: document.querySelectorAll('.auto-badge').length,
             };
         })()""")

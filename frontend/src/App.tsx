@@ -92,6 +92,8 @@ function AppInner() {
   const [isWide, setIsWide] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 1100 : true));
   const [showDock, setShowDock] = useState(() => (typeof window !== "undefined" ? window.innerWidth > 900 : true));
   const [newBotSignal, setNewBotSignal] = useState(0);
+  const [draggingBotId, setDraggingBotId] = useState<string | null>(null);
+  const [dragOverBotId, setDragOverBotId] = useState<string | null>(null);
   const [workbenchSplitOpen, setWorkbenchSplitOpen] = useState(false);
   const [workbenchWidth, setWorkbenchWidth] = useState<number>(42);
   const [draggingSplit, setDraggingSplit] = useState(false);
@@ -441,6 +443,27 @@ function AppInner() {
     </div>
   );
 
+  const reorderBots = useCallback(
+    async (fromId: string, toId: string) => {
+      if (!fromId || !toId || fromId === toId) return;
+      const list: any[] = Array.isArray(overview?.bots) ? [...overview.bots] : [];
+      const fromIdx = list.findIndex((b) => b.id === fromId);
+      const toIdx = list.findIndex((b) => b.id === toId);
+      if (fromIdx < 0 || toIdx < 0) return;
+      const [moved] = list.splice(fromIdx, 1);
+      list.splice(toIdx, 0, moved);
+      const ids = list.map((b) => String(b.id));
+      setOverview((prev: any) => (prev ? { ...prev, bots: list } : prev));
+      try {
+        await apiPost("/api/bots/reorder", { ids });
+      } catch (e) {
+        setError(errorText(e));
+        void refreshOverview();
+      }
+    },
+    [overview, refreshOverview],
+  );
+
   const botsList: any[] = Array.isArray(overview?.bots) ? overview.bots : [];
 
   return (
@@ -455,13 +478,41 @@ function AppInner() {
               <div className="spatial-bot-pills">
                 {botsList.map((b) => {
                   const isActive = activeBot === b.id;
+                  const isDragging = draggingBotId === b.id;
+                  const isDragOver = dragOverBotId === b.id && draggingBotId && draggingBotId !== b.id;
                   return (
                     <button
                       key={b.id}
                       type="button"
+                      draggable
                       data-bot-id={b.id}
-                      className={`bot-row spatial-bot-pill ${isActive ? "active" : ""}`}
+                      className={`bot-row spatial-bot-pill ${isActive ? "active" : ""}${isDragging ? " dragging" : ""}${isDragOver ? " drag-over" : ""}`}
                       onClick={() => selectBot(b.id)}
+                      onDragStart={(e) => {
+                        setDraggingBotId(b.id);
+                        e.dataTransfer.effectAllowed = "move";
+                        e.dataTransfer.setData("text/plain", b.id);
+                      }}
+                      onDragOver={(e) => {
+                        if (!draggingBotId || draggingBotId === b.id) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "move";
+                        if (dragOverBotId !== b.id) setDragOverBotId(b.id);
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverBotId === b.id) setDragOverBotId(null);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const fromId = draggingBotId || e.dataTransfer.getData("text/plain");
+                        setDraggingBotId(null);
+                        setDragOverBotId(null);
+                        void reorderBots(fromId, b.id);
+                      }}
+                      onDragEnd={() => {
+                        setDraggingBotId(null);
+                        setDragOverBotId(null);
+                      }}
                       title={b.description || b.name || b.id}
                     >
                       <BotAvatar bot={b} size={22} />

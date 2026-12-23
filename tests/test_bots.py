@@ -174,3 +174,17 @@ def test_bot_system_prompt_syncs_after_rename_and_description_update(isolated_ho
     block = session.context_block(bots.workspace(bot), bot="renameme", project=False)
     assert "After Name" in block and "Fresh desc" in block
     assert "Before Name" not in block and "Old desc" not in block
+
+
+def test_reorder_bots_persists_and_appends_omitted(isolated_home):
+    bots.ensure_default()
+    bots.create_bot("alpha", name="Alpha")
+    bots.create_bot("beta", name="Beta")
+    bots.create_bot("gamma", name="Gamma")
+
+    ordered = bots.reorder_bots(["gamma", "alpha"])
+    assert [b["id"] for b in ordered] == ["gamma", "alpha", "default", "beta"]
+    assert [b["id"] for b in bots.list_bots()] == ["gamma", "alpha", "default", "beta"]
+
+    with pytest.raises(bots.BotError):
+        bots.reorder_bots(["nonexistent"])

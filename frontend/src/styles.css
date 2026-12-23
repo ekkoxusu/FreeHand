@@ -4223,6 +4223,14 @@ html[data-theme="dark"] {
   box-shadow: none;
 }
 
+.spatial-bot-pill.dragging {
+  opacity: 0.45;
+}
+
+.spatial-bot-pill.drag-over {
+  box-shadow: inset 3px 0 0 var(--glow-start);
+}
+
 .spatial-unread-pill {
   min-width: 17px;
   height: 17px;
