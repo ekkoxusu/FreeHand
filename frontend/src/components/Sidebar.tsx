@@ -9,6 +9,7 @@ interface Props {
   overview: any;
   activeId: string | null;
   activeBot: string;
+  showBrand?: boolean;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
   onSelect: (id: string) => void;
@@ -17,6 +18,7 @@ interface Props {
   onNew: (cwd?: string | null) => void;
   onRefresh: () => void;
   onOpenSettings: () => void;
+  onOpenRunners?: () => void;
   onOpenBot: (botId: string, tab: string) => void;
   onBotCreated: (id: string) => void;
   onRename: (id: string, title: string) => Promise<void>;
@@ -30,6 +32,7 @@ export function Sidebar({
   overview,
   activeId,
   activeBot,
+  showBrand = true,
   collapsed = false,
   onToggleCollapse,
   onSelect,
@@ -38,6 +41,7 @@ export function Sidebar({
   onNew,
   onRefresh,
   onOpenSettings,
+  onOpenRunners,
   onOpenBot,
   onBotCreated,
   onRename,
@@ -266,7 +270,7 @@ export function Sidebar({
   const body = (
     <div className="sidebar-inner">
       <div className="brand">
-        <SuLogo size={22} anchor="sidebar" />
+        {showBrand ? <SuLogo size={22} anchor="sidebar-mobile" /> : <span className="muted small" style={{ fontWeight: 600 }}>{t("Workspace")}</span>}
         <span style={{ flex: 1 }} />
         <button
           className="icon-btn small-text"
@@ -492,6 +496,17 @@ export function Sidebar({
         </div>
       </div>
       <div className="sidebar-footer">
+        {onOpenRunners ? (
+          <button
+            className="ghost full"
+            onClick={() => {
+              onOpenRunners();
+              setMobileOpen(false);
+            }}
+          >
+            🖥 {t("Nodes")}
+          </button>
+        ) : null}
         <button className="ghost full" onClick={onOpenSettings}>
           ⚙ {t("Settings")}
         </button>

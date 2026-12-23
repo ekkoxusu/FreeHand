@@ -5,11 +5,13 @@ import { Chat } from "./components/Chat";
 import { SettingsPanel } from "./components/Settings";
 import { WorkbenchPanel } from "./components/Workbench";
 import { BotPanel } from "./components/BotPanel";
+import { BotAvatar } from "./components/BotAvatar";
+import { RunnersPanel } from "./components/RunnersPanel";
 import { SuLogo } from "./components/SuLogo";
 import { SuSplash } from "./components/SuSplash";
 import { I18nProvider, useI18n } from "./i18n";
 
-type View = "chat" | "settings" | "workbench" | "bot";
+type View = "chat" | "settings" | "workbench" | "bot" | "runners";
 
 function resolveTheme(theme: string): "dark" | "light" {
   if (theme === "light") return "light";
@@ -406,10 +408,11 @@ function AppInner() {
           ? () => selectSession(activeSessionMeta.parent_session_id || currentBotObj.primary_session_id)
           : undefined
       }
+      onSelectSession={selectSession}
       sidebarCollapsed={sidebarCollapsed}
       onExpandSidebar={() => setSidebarCollapsed(false)}
       workbenchActive={workbenchActive}
-      onToggleWorkbench={toggleWorkbench}
+      onToggleWorkbench={isWide ? undefined : toggleWorkbench}
       isWide={isWide}
       onSessionMetaChanged={() => void refreshOverview()}
       onBotsChanged={() => void refreshOverview()}
@@ -433,14 +436,70 @@ function AppInner() {
     </div>
   );
 
+  const botsList: any[] = Array.isArray(overview?.bots) ? overview.bots : [];
+
   return (
-    <div className="app-shell">
+    <div className="spatial-shell">
       <SuSplash runId={splashRunId} />
-      <Sidebar
-        overview={overview}
-        activeId={activeId}
-        activeBot={activeBot}
-        collapsed={sidebarCollapsed}
+      <header className="spatial-dock" aria-label={t("Bots")}>
+        <div className="spatial-pill-group">
+          <SuLogo size={20} anchor="sidebar" />
+          {botsList.length ? (
+            <>
+              <span className="spatial-divider" aria-hidden="true" />
+              <div className="spatial-bot-pills">
+                {botsList.map((b) => {
+                  const isActive = activeBot === b.id;
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      className={`spatial-bot-pill ${isActive ? "active" : ""}`}
+                      onClick={() => selectBot(b.id)}
+                      title={b.description || b.name || b.id}
+                    >
+                      <BotAvatar bot={b} size={22} />
+                      <span>{b.name || b.id}</span>
+                      {b.unread ? <span className="spatial-unread-dot" aria-label={t("Unread messages")} /> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          ) : null}
+        </div>
+        <div className="topbar-actions">
+          <button
+            type="button"
+            className={`spatial-action-pill ${workbenchActive ? "active" : ""}`}
+            onClick={toggleWorkbench}
+            title={isWide ? t("Split workbench") : t("Workbench")}
+          >
+            ◫ {t("Workbench")}
+          </button>
+          <button
+            type="button"
+            className={`spatial-action-pill ${view === "runners" ? "active" : ""}`}
+            onClick={() => setView(view === "runners" ? "chat" : "runners")}
+          >
+            ⌘ {t("Nodes")}
+          </button>
+          <button
+            type="button"
+            className={`spatial-action-pill ${view === "settings" ? "active" : ""}`}
+            onClick={() => setView(view === "settings" ? "chat" : "settings")}
+          >
+            ⚙ {t("Settings")}
+          </button>
+        </div>
+      </header>
+      <div className="app-shell">
+        <Sidebar
+          overview={overview}
+          activeId={activeId}
+          activeBot={activeBot}
+          showBrand={!isWide}
+          collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
         onSelect={selectSession}
         onSelectBot={selectBot}
@@ -448,6 +507,7 @@ function AppInner() {
         onNew={(cwd) => void createSession(cwd)}
         onRefresh={() => void refreshOverview()}
         onOpenSettings={() => setView("settings")}
+        onOpenRunners={() => setView("runners")}
         onOpenBot={openBot}
         onBotCreated={(id) => void handleBotCreated(id)}
         onRename={async (id, title) => {
@@ -512,7 +572,13 @@ function AppInner() {
                     ← {t("Chat")}
                   </button>
                   <span className="topbar-title">
-                    {view === "settings" ? t("Settings") : view === "workbench" ? t("Workbench") : botView?.botId || t("Bots")}
+                    {view === "settings"
+                      ? t("Settings")
+                      : view === "runners"
+                        ? t("Nodes")
+                        : view === "workbench"
+                          ? t("Workbench")
+                          : botView?.botId || t("Bots")}
                   </span>
                 </>
               ) : null}
@@ -531,6 +597,8 @@ function AppInner() {
               setView("chat");
             }}
           />
+        ) : view === "runners" ? (
+          <RunnersPanel onClose={() => setView("chat")} />
         ) : view === "settings" ? (
           <SettingsPanel
             onClose={() => setView("chat")}
@@ -585,6 +653,7 @@ function AppInner() {
           chatBody
         )}
       </main>
+      </div>
     </div>
   );
 }
