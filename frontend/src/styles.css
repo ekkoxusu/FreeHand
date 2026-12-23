@@ -48,6 +48,7 @@
   --glow-start: #c97b36;
   --glow-end: #d97757;
   --danger: #dc2626;
+  --listening: #2563eb;
   --ok: #16a34a;
   --user-bg: #f1f1f3;
   --code-bg: #f4f4f6;
@@ -98,6 +99,7 @@ html[data-theme="dark"] {
   --glow-start: #e5a95c;
   --glow-end: #d97757;
   --danger: #f87171;
+  --listening: #60a5fa;
   --ok: #4ade80;
   --user-bg: #18181b;
   --code-bg: #0e0e10;
@@ -1024,14 +1026,21 @@ button {
   cursor: not-allowed;
 }
 .mic-btn.listening {
-  color: #16a34a;
-  border-color: #22c55e;
-  background: color-mix(in srgb, #22c55e 14%, transparent);
+  color: var(--listening);
+  border-color: var(--listening);
+  background: color-mix(in srgb, var(--listening) 9%, transparent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--listening) 18%, transparent);
   animation: mic-pulse 1.3s ease-in-out infinite;
+}
+.mic-btn.listening:hover:not(:disabled),
+.mic-btn.listening:focus-visible {
+  color: var(--listening);
+  border-color: var(--listening);
+  background: color-mix(in srgb, var(--listening) 9%, transparent);
 }
 @keyframes mic-pulse {
   50% {
-    box-shadow: 0 0 0 5px color-mix(in srgb, #22c55e 22%, transparent);
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--listening) 20%, transparent);
   }
 }
 .voice-download-lead {
