@@ -330,7 +330,6 @@ export function Sidebar({
             </button>
           </div>
         ) : null}
-        {active && onToggleCollapse ? <span className="spatial-head-sep" aria-hidden="true" /> : null}
         {onToggleCollapse ? (
           <button
             type="button"

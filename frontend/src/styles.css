@@ -4447,18 +4447,19 @@ html[data-theme="dark"] {
   white-space: nowrap;
 }
 
-.spatial-head-icons {
+.spatial-head-icons,
+.spatial-head-icons.bot-nav {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
 }
 
 .spatial-head-sep {
-  width: 1px;
-  height: 14px;
-  background: var(--border-strong);
-  margin: 0 2px;
-  flex-shrink: 0;
+  display: none;
 }
 
 .spatial-icon-btn {
