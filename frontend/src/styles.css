@@ -4162,8 +4162,10 @@ html[data-theme="dark"] {
   background: var(--bg-elev);
   border: 1px solid var(--border);
   box-shadow: var(--island-shadow);
+  width: auto;
+  flex: 0 1 auto;
   min-width: 0;
-  max-width: 100%;
+  max-width: calc(100% - 240px);
 }
 
 .spatial-divider {
@@ -4178,6 +4180,7 @@ html[data-theme="dark"] {
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -4186,12 +4189,16 @@ html[data-theme="dark"] {
   display: none;
 }
 
-.spatial-bot-pill {
+.spatial-bot-pill,
+.spatial-bot-pill.bot-row {
+  width: auto;
+  min-height: 0;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 30px;
-  padding: 0 10px 0 4px;
+  padding: 0 11px 0 4px;
   border-radius: 999px;
   border: 1px solid transparent;
   background: transparent;
@@ -4203,14 +4210,17 @@ html[data-theme="dark"] {
   transition: background 140ms ease, color 140ms ease, transform 140ms ease;
 }
 
-.spatial-bot-pill:hover {
+.spatial-bot-pill:hover,
+.spatial-bot-pill.bot-row:hover {
   background: var(--bg-hover);
   color: var(--text);
 }
 
-.spatial-bot-pill.active {
+.spatial-bot-pill.active,
+.spatial-bot-pill.bot-row.active {
   background: var(--accent);
   color: var(--accent-text);
+  box-shadow: none;
 }
 
 .spatial-unread-pill {
