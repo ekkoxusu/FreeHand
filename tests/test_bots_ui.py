@@ -122,7 +122,7 @@ def test_bot_sidebar_switching_settings_schedules_inbox_and_create_form(tmp_path
         # open helper's settings panel
         page.eval("document.querySelector('.bot-row[data-bot-id=helper]').click()")
         page.wait_for("document.querySelector('.bot-nav')?.dataset.activeBot === 'helper'")
-        page.eval("[...document.querySelectorAll('.bot-nav-actions button')].find(b => b.textContent.includes('Bot settings')).click()")
+        page.eval("[...document.querySelectorAll('.bot-nav button')].find(b => b.textContent.includes('Bot settings')).click()")
         page.wait_for("Boolean(document.querySelector('.bot-panel[data-bot-panel=helper]'))")
         page.wait_for("Boolean(document.querySelector('.bot-general-form input[name=name]'))")
         set_input(page, ".bot-general-form input[name=name]", "Helper Renamed")
@@ -199,7 +199,7 @@ def test_bot_sidebar_switching_settings_schedules_inbox_and_create_form(tmp_path
         page.wait_for("!document.querySelector('.bot-row[data-bot-id=helper]')")
         assert not (bots.bot_dir("helper") / "bot.json").exists()
         page.eval("document.querySelector('.bot-row[data-bot-id=default]').click()")
-        page.eval("[...document.querySelectorAll('.bot-nav-actions button')].find(b => b.textContent.includes('Bot settings')).click()")
+        page.eval("[...document.querySelectorAll('.bot-nav button')].find(b => b.textContent.includes('Bot settings')).click()")
         page.wait_for("Boolean(document.querySelector('.bot-general-form'))")
         assert page.eval("[...document.querySelectorAll('.bot-general-form button')].find(b => b.textContent.includes('Delete bot')).disabled")
         assert not page.exceptions, page.exceptions
@@ -239,14 +239,14 @@ def test_bot_avatar_sidebar_fallback_upload_error_and_remove(tmp_path, isolated_
             "(document.querySelector('.bot-row[data-bot-id=beta] .bot-avatar').naturalWidth || 0) > 0"))
         assert "Bob" in page.eval(
             "document.querySelector('.bot-row[data-bot-id=beta] .bot-avatar').getAttribute('aria-label')")
-        # active bot identity next to the bot nav also carries the avatar
+        # Active bot identity is owned by the top floating dock pill (not duplicated inside left sidebar).
         page.eval("document.querySelector('.bot-row[data-bot-id=beta]').click()")
         page.wait_for("document.querySelector('.bot-nav')?.dataset.activeBot === 'beta'")
-        assert page.eval("document.querySelector('.bot-nav .bot-avatar')?.tagName") == "IMG"
+        assert page.eval("document.querySelector('.bot-row.active[data-bot-id=beta] .bot-avatar')?.tagName") == "IMG"
         page.eval("document.querySelector('.bot-row[data-bot-id=alpha]').click()")
         page.wait_for("document.querySelector('.bot-nav')?.dataset.activeBot === 'alpha'")
-        assert page.eval("document.querySelector('.bot-nav .bot-avatar')?.tagName") == "SPAN"
-        page.eval("[...document.querySelectorAll('.bot-nav-actions button')].find(b => b.textContent.includes('Bot settings')).click()")
+        assert page.eval("document.querySelector('.bot-row.active[data-bot-id=alpha] .bot-avatar')?.tagName") == "SPAN"
+        page.eval("[...document.querySelectorAll('.bot-nav button')].find(b => b.textContent.includes('Bot settings')).click()")
         page.wait_for("Boolean(document.querySelector('.bot-panel[data-bot-panel=alpha] .bot-avatar-editor input[type=file]'))")
         assert page.eval("document.querySelector('.bot-avatar-editor .bot-avatar').tagName") == "SPAN"
         assert page.eval("document.querySelector('.bot-avatar-editor input[type=file]').disabled") is False
@@ -265,7 +265,7 @@ def test_bot_avatar_sidebar_fallback_upload_error_and_remove(tmp_path, isolated_
         wait_for(lambda: (bots.bot_dir("alpha") / "avatar.png").is_file())
         assert (bots.bot_dir("alpha") / "avatar.png").read_bytes() == png
         page.wait_for("document.querySelector('.bot-row[data-bot-id=alpha] .bot-avatar').tagName === 'IMG'")
-        page.wait_for("document.querySelector('.bot-nav .bot-avatar')?.tagName === 'IMG'")
+        page.wait_for("document.querySelector('.bot-row.active[data-bot-id=alpha] .bot-avatar')?.tagName === 'IMG'")
 
         # rejected upload shows an inline error in settings and keeps the avatar
         set_file(bad)
@@ -283,7 +283,7 @@ def test_bot_avatar_sidebar_fallback_upload_error_and_remove(tmp_path, isolated_
         wait_for(lambda: not (bots.bot_dir("alpha") / "avatar.png").exists())
         page.wait_for("document.querySelector('.bot-row[data-bot-id=alpha] .bot-avatar').tagName === 'SPAN'")
         assert page.eval("document.querySelector('.bot-row[data-bot-id=alpha] .bot-avatar').textContent.trim()") == "A"
-        assert page.eval("document.querySelector('.bot-nav .bot-avatar')?.tagName") == "SPAN"
+        assert page.eval("document.querySelector('.bot-row.active[data-bot-id=alpha] .bot-avatar')?.tagName") == "SPAN"
         assert not page.exceptions, page.exceptions
         assert not page.console_errors, page.console_errors
     finally:

@@ -279,9 +279,13 @@ export function Sidebar({
   };
 
   const body = (
-    <div className="sidebar-inner">
-      <div className="brand">
-        {showBrand ? <SuLogo size={22} anchor="sidebar-mobile" /> : <span className="muted small" style={{ fontWeight: 600 }}>{t("Workspace")}</span>}
+    <div className="sidebar-inner spatial-sidebar-inner">
+      <div className="brand spatial-island-head">
+        {showBrand ? (
+          <SuLogo size={22} anchor="sidebar-mobile" />
+        ) : (
+          <span className="spatial-island-title">{lang === "zh" ? "当前工作空间" : "Workspace"}</span>
+        )}
         <span style={{ flex: 1 }} />
         <button
           className="icon-btn small-text"
@@ -303,23 +307,6 @@ export function Sidebar({
             ⟨
           </button>
         ) : null}
-      </div>
-      <button
-        className="new-chat-btn"
-        onClick={() => {
-          onNew();
-          setMobileOpen(false);
-        }}
-      >
-        ＋ {t("New conversation")}
-      </button>
-      <div className="search-box">
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={t("Search sessions…")}
-          aria-label={t("Search sessions")}
-        />
       </div>
       <div className="sidebar-scroll">
         {showBotsList ? (
@@ -361,28 +348,6 @@ export function Sidebar({
             ))}
           </div>
         ) : null}
-        {active ? (
-          <div className="sidebar-section bot-nav" data-active-bot={active.id}>
-            <div className="bot-nav-title">
-              <BotAvatar bot={active} size={22} />
-              <span>
-                {active.name || active.id} <span className="muted small">{active.id}</span>
-              </span>
-            </div>
-            <div className="bot-nav-actions">
-              <button className="mini-btn" onClick={() => onOpenBot(active.id, "schedules")}>
-                {t("Schedules")}
-              </button>
-              <button className="mini-btn" onClick={() => onOpenBot(active.id, "inbox")}>
-                {t("Inbox")}
-                {active.unread ? ` (${active.unread})` : ""}
-              </button>
-              <button className="mini-btn" onClick={() => onOpenBot(active.id, "general")}>
-                {t("Bot settings")}
-              </button>
-            </div>
-          </div>
-        ) : null}
         {query.trim() ? (
           <div className="sidebar-section">
             <div className="section-head">
@@ -399,83 +364,104 @@ export function Sidebar({
         ) : (
           <>
             {active && primarySession ? (
-              <div className="sidebar-section primary-tree-section">
-                <div className="section-head">
-                  <span>{t("Primary session")}</span>
-                  {onResetPrimary ? (
-                    <button
-                      className="mini-add"
-                      title={t("Reset primary session")}
-                      aria-label={t("Reset primary session")}
-                      onClick={() => {
-                        if (window.confirm(t("Archive the current primary session and start a fresh one?"))) {
-                          void onResetPrimary(active.id);
-                        }
-                      }}
-                    >
-                      ↺
-                    </button>
-                  ) : null}
-                </div>
+              <div className="spatial-primary-wrap">
                 <button
-                  className={`primary-session-card ${activeId === primarySession.id ? "active" : ""}`}
+                  className={`spatial-primary-card primary-session-card ${activeId === primarySession.id ? "active" : ""}`}
                   onClick={() => {
                     onSelect(primarySession.id);
                     setMobileOpen(false);
                   }}
                 >
-                  <span className="primary-pill">{t("Main")}</span>
-                  <span className="session-title-text">
-                    {primarySession.title || `${active.name || active.id} ${t("Primary session")}`}
-                  </span>
-                  {primarySession.busy ? <span className="busy-dot" title={t("Running")} /> : null}
-                </button>
-                {workers.length ? (
-                  <div className="worker-tree">
-                    {workers.map((w) => {
-                      const status = w.busy ? "running" : w.dispatch_status || "done";
-                      return (
-                        <div
-                          key={w.id}
-                          className={`worker-row ${activeId === w.id ? "active" : ""}`}
-                          title={w.dispatch_task || w.title}
-                        >
-                          <button
-                            className="session-main"
-                            onClick={() => {
-                              onSelect(w.id);
-                              setMobileOpen(false);
-                            }}
-                          >
-                            <span
-                              className={`worker-status-dot status-${status}`}
-                              title={
-                                status === "running"
-                                  ? t("Running")
-                                  : status === "error"
-                                    ? t("Failed")
-                                    : t("Completed")
-                              }
-                            />
-                            <span className="session-title-text">{w.title || t("Worker session")}</span>
-                          </button>
-                          {rowMenu(w)}
-                        </div>
-                      );
-                    })}
+                  <div className="spatial-primary-top">
+                    <span className="session-title-text">
+                      {primarySession.title || `${active.name || active.id} · ${t("Primary session")}`}
+                    </span>
+                    {primarySession.busy ? <span className="busy-dot" title={t("Running")} /> : null}
+                    {onResetPrimary ? (
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        className="spatial-reset-icon"
+                        title={t("Reset primary session")}
+                        aria-label={t("Reset primary session")}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (window.confirm(t("Archive the current primary session and start a fresh one?"))) {
+                            void onResetPrimary(active.id);
+                          }
+                        }}
+                      >
+                        ↺
+                      </span>
+                    ) : null}
                   </div>
-                ) : null}
+                  <div className="spatial-primary-desc">
+                    {active.description || active.name || active.id}
+                  </div>
+                </button>
+              </div>
+            ) : null}
+            {active ? (
+              <div className="spatial-bot-actions bot-nav" data-active-bot={active.id}>
+                <button className="spatial-chip-btn" onClick={() => onOpenBot(active.id, "schedules")}>
+                  {t("Schedules")}
+                </button>
+                <button className="spatial-chip-btn" onClick={() => onOpenBot(active.id, "inbox")}>
+                  {t("Inbox")}
+                  {active.unread ? ` (${active.unread})` : ""}
+                </button>
+                <button className="spatial-chip-btn" onClick={() => onOpenBot(active.id, "general")}>
+                  {t("Bot settings")}
+                </button>
+              </div>
+            ) : null}
+            {workers.length ? (
+              <div className="sidebar-section spatial-workers-section">
+                <div className="spatial-section-label">{lang === "zh" ? "子任务" : "Subtasks"}</div>
+                <div className="spatial-worker-cards">
+                  {workers.map((w) => {
+                    const status = w.busy ? "running" : w.dispatch_status || "done";
+                    const statusLabel =
+                      status === "running"
+                        ? lang === "zh" ? "运行中" : "Running"
+                        : status === "error"
+                          ? lang === "zh" ? "失败" : "Failed"
+                          : lang === "zh" ? "已完成" : "Done";
+                    return (
+                      <div
+                        key={w.id}
+                        className={`spatial-worker-card worker-row ${activeId === w.id ? "active" : ""}`}
+                        title={w.dispatch_task || w.title}
+                      >
+                        <button
+                          className="spatial-worker-main"
+                          onClick={() => {
+                            onSelect(w.id);
+                            setMobileOpen(false);
+                          }}
+                        >
+                          <div className="spatial-worker-top">
+                            <span className={`worker-status-dot status-${status}`} />
+                            <span className="session-title-text">{w.title || t("Worker session")}</span>
+                          </div>
+                          <div className="spatial-worker-meta mono">{statusLabel}</div>
+                        </button>
+                        {rowMenu(w)}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             ) : null}
             {pinned.length ? (
               <div className="sidebar-section">
-                <div className="section-head">{t("Pinned")}</div>
+                <div className="spatial-section-label">{t("Pinned")}</div>
                 {pinned.map((s) => renderSession(s, false))}
               </div>
             ) : null}
             <div className="sidebar-section">
               <div className="section-head">
-                <span>
+                <span className="spatial-section-label" style={{ padding: 0 }}>
                   {t("Conversations")}
                   {rest.length ? <span className="count">{rest.length}</span> : null}
                 </span>
@@ -483,14 +469,14 @@ export function Sidebar({
                   ＋
                 </button>
               </div>
-              {rest.length === 0 ? <div className="muted small">{t("No conversations yet")}</div> : null}
+              {rest.length === 0 ? <div className="muted small" style={{ padding: "2px 4px" }}>{t("No conversations yet")}</div> : null}
               {rest.map((s) => renderSession(s, false))}
             </div>
           </>
         )}
         <div className="sidebar-section">
           <div className="section-head">
-            <button className="link-btn" onClick={() => setShowArchived((v) => !v)}>
+            <button className="link-btn spatial-section-label" style={{ padding: 0 }} onClick={() => setShowArchived((v) => !v)}>
               {t("Archived")}
             </button>
             {showArchived ? (
@@ -508,23 +494,33 @@ export function Sidebar({
           ) : null}
         </div>
       </div>
-      <div className="sidebar-footer">
-        {onOpenRunners ? (
-          <button
-            className="ghost full"
-            onClick={() => {
-              onOpenRunners();
-              setMobileOpen(false);
-            }}
-          >
-            🖥 {t("Nodes")}
-          </button>
-        ) : null}
-        <button className="ghost full" onClick={onOpenSettings}>
-          ⚙ {t("Settings")}
-        </button>
-        <div className="version-tag">v{overview?.version || "—"} · Web</div>
+      <div className="spatial-search-foot">
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={t("Search sessions…")}
+          aria-label={t("Search sessions")}
+        />
       </div>
+      {showBotsList ? (
+        <div className="sidebar-footer">
+          {onOpenRunners ? (
+            <button
+              className="ghost full"
+              onClick={() => {
+                onOpenRunners();
+                setMobileOpen(false);
+              }}
+            >
+              🖥 {t("Nodes")}
+            </button>
+          ) : null}
+          <button className="ghost full" onClick={onOpenSettings}>
+            ⚙ {t("Settings")}
+          </button>
+          <div className="version-tag">v{overview?.version || "—"} · Web</div>
+        </div>
+      ) : null}
     </div>
   );
 

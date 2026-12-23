@@ -4428,6 +4428,220 @@ html[data-theme="dark"] {
   background: transparent;
 }
 
+/* ---------- Spatial Canvas Left Island (matching prototype) ---------- */
+.spatial-sidebar-inner {
+  padding: 12px;
+  gap: 10px;
+}
+
+.spatial-island-head {
+  padding: 0 2px;
+  gap: 4px;
+}
+
+.spatial-island-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+
+.spatial-primary-wrap {
+  margin-bottom: 6px;
+}
+
+.spatial-primary-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: #f4f4f5;
+  text-align: left;
+  transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+html[data-theme="dark"] .spatial-primary-card {
+  background: #1b1b1f;
+}
+
+.spatial-primary-card:hover {
+  background: var(--bg-hover);
+}
+
+.spatial-primary-card.active {
+  background: #f4f4f5;
+  border-color: rgba(20, 20, 22, 0.14);
+}
+
+html[data-theme="dark"] .spatial-primary-card.active {
+  background: #1f1f24;
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.spatial-primary-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.spatial-primary-desc {
+  font-size: 12px;
+  color: var(--text-dim);
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.spatial-reset-icon {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-dim);
+  opacity: 0;
+  padding: 0 3px;
+  border-radius: 4px;
+  transition: opacity 120ms ease, background 120ms ease;
+}
+
+.spatial-primary-card:hover .spatial-reset-icon {
+  opacity: 1;
+}
+
+.spatial-reset-icon:hover {
+  background: rgba(20, 20, 22, 0.08);
+  color: var(--text);
+}
+
+.spatial-bot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 0 2px;
+  margin-bottom: 6px;
+}
+
+.spatial-chip-btn {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-dim);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.spatial-chip-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.spatial-section-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-dim);
+  padding: 2px 4px;
+}
+
+.spatial-worker-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.spatial-worker-card {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 10px 10px 11px;
+  border-radius: 12px;
+  border: 1px solid #f0f0f2;
+  background: #fafafa;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+html[data-theme="dark"] .spatial-worker-card {
+  background: #17171b;
+  border-color: rgba(255, 255, 255, 0.07);
+}
+
+.spatial-worker-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-elev);
+}
+
+.spatial-worker-card.active {
+  border-color: rgba(201, 123, 54, 0.58);
+  background: #fdf8f2;
+}
+
+html[data-theme="dark"] .spatial-worker-card.active {
+  background: rgba(201, 123, 54, 0.12);
+  border-color: rgba(229, 169, 92, 0.55);
+}
+
+.spatial-worker-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+}
+
+.spatial-worker-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.spatial-worker-meta {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  padding-left: 14px;
+}
+
+.spatial-search-foot {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.spatial-search-foot input {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev2);
+  font-size: 12px;
+  color: var(--text);
+  outline: none;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.spatial-search-foot input:focus {
+  background: var(--bg-elev);
+  border-color: color-mix(in srgb, var(--glow-start) 55%, var(--border-strong));
+}
+
 .spatial-shell .user-bubble,
 .spatial-shell .msg-user .msg-body {
   border-radius: 16px;
