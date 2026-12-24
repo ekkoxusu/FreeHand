@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { apiGet, apiPost, bootstrapToken, ApiClientError, downloadSessionExport, errorText } from "./api";
 import { Sidebar } from "./components/Sidebar";
+import { ErrorBanner } from "./components/ui/ErrorBanner";
 import { Chat } from "./components/Chat";
 import { SettingsPanel } from "./components/Settings";
 import { WorkbenchPanel } from "./components/Workbench";
@@ -487,12 +488,9 @@ function AppInner() {
       />
       <main className="main-area">
         {error ? (
-          <div className="error-banner app-error">
+          <ErrorBanner className="app-error" onDismiss={() => setError("")}>
             {error}
-            <button className="mini-btn" onClick={() => setError("")}>
-              ✕
-            </button>
-          </div>
+          </ErrorBanner>
         ) : null}
         {view !== "chat" || (!activeId && sidebarCollapsed) ? (
           <header className="topbar">

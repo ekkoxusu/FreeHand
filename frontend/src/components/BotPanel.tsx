@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost, errorText, readBlobAsDataUrl } from "../api";
 import { useI18n } from "../i18n";
 import { BotAvatar } from "./BotAvatar";
+import { ErrorBanner } from "./ui/ErrorBanner";
 
 interface Props {
   botId: string;
@@ -294,9 +295,7 @@ export function BotPanel({ botId, initialTab, onClose, onChanged, onDeleted }: P
         ))}
       </div>
       {error ? (
-        <div className="error-banner bot-panel-error" role="alert">
-          {error}
-        </div>
+        <ErrorBanner className="bot-panel-error">{error}</ErrorBanner>
       ) : null}
       {notice ? <div className="bot-panel-notice">{notice}</div> : null}
       {!detail ? (

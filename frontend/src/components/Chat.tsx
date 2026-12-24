@@ -12,6 +12,7 @@ import {
 import { Markdown } from "./Markdown";
 import { JsonRenderCard, LegacyOpenUICard, normalizeCardAction, type CardActionEvent } from "../jsonrender/JsonRenderCard";
 import { Modal } from "./Modal";
+import { ErrorBanner } from "./ui/ErrorBanner";
 import { ChangesModal, ContextModal, ModelPicker, RewindModal } from "./ChatModals";
 import { useI18n } from "../i18n";
 import { UsagePopover, liveParts } from "./usage";
@@ -1750,12 +1751,9 @@ export function Chat({
         </div>
       </div>
       {error ? (
-        <div className="error-banner chat-error">
+        <ErrorBanner className="chat-error" onDismiss={() => setError("")}>
           {error}
-          <button className="mini-btn" onClick={() => setError("")}>
-            ✕
-          </button>
-        </div>
+        </ErrorBanner>
       ) : null}
       <div id="log" className="messages" aria-live="polite">
         {olderCursor ? (

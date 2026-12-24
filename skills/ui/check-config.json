@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "description": "Su 项目 UI skill 校验规则与既有合法例外清单。新增例外必须写明理由，且不得用于隐藏新引入的一次性控件或硬编码色。",
+  "paths": {
+    "frontend": "frontend",
+    "sharedUiDir": "frontend/src/components/ui",
+    "catalog": "skills/ui/references/components.md",
+    "skill": "skills/ui/SKILL.md",
+    "jsonRenderCatalog": "frontend/src/jsonrender/catalog.ts",
+    "jsonRenderRegistry": "frontend/src/jsonrender/registry.tsx"
+  },
+  "modalAllowedPatterns": [
+    "frontend/src/components/Modal.tsx",
+    "frontend/src/components/ui/"
+  ],
+  "colorAllowlist": {
+    "frontend/src/components/Chat.tsx": {
+      "#8b9cff": "ModelSpark 品牌渐变 SVG stopColor",
+      "#5ad1c4": "ModelSpark 品牌渐变 SVG stopColor",
+      "#f2a65a": "ModelSpark 品牌渐变 SVG stopColor"
+    },
+    "frontend/src/components/ChatModals.tsx": {
+      "#3a78ff": "ContextModal 上下文构成图表的分类色板",
+      "#7a4dff": "ContextModal 上下文构成图表的分类色板",
+      "#d43dd0": "ContextModal 上下文构成图表的分类色板",
+      "#ff4d8d": "ContextModal 上下文构成图表的分类色板",
+      "#ff8a2a": "ContextModal 上下文构成图表的分类色板",
+      "#9aa0a8": "ContextModal 上下文构成图表的分类色板",
+      "#888": "ContextModal 未知分类的图表兜底色"
+    },
+    "frontend/src/components/SuLogo.tsx": {
+      "#141416": "品牌标志 SVG 固定渐变（浅色端）",
+      "#262422": "品牌标志 SVG 固定渐变（中段）",
+      "#c97b36": "品牌标志 SVG 固定渐变（暖色端）"
+    },
+    "frontend/src/components/SuSplash.tsx": {
+      "#141416": "启动动画品牌 SVG 固定渐变（浅色端）",
+      "#262422": "启动动画品牌 SVG 固定渐变（中段）",
+      "#c97b36": "启动动画品牌 SVG 固定渐变（暖色端）",
+      "#e5a95c": "启动动画光晕 SVG 固定渐变",
+      "#d97757": "启动动画光晕 SVG 固定渐变",
+      "#ffffff": "启动动画笔画固定白色"
+    }
+  },
+  "rawControlBudget": {
+    "frontend/src/App.tsx": {
+      "count": 6,
+      "reason": "存量页面使用共享 CSS 按钮原语，尚未迁移到 React 组件封装"
+    },
+    "frontend/src/components/BotPanel.tsx": {
+      "count": 31,
+      "reason": "存量页面使用共享 CSS 按钮/输入原语"
+    },
+    "frontend/src/components/Chat.tsx": {
+      "count": 44,
+      "reason": "存量聊天页使用共享 CSS 按钮/输入原语"
+    },
+    "frontend/src/components/ChatModals.tsx": {
+      "count": 14,
+      "reason": "存量弹窗使用共享 CSS 按钮/输入原语"
+    },
+    "frontend/src/components/Markdown.tsx": {
+      "count": 5,
+      "reason": "代码块工具栏按钮使用共享 .mini-btn 原语"
+    },
+    "frontend/src/components/Modal.tsx": {
+      "count": 1,
+      "reason": "共享 Modal 自身的 .icon-btn 关闭按钮"
+    },
+    "frontend/src/components/Settings.tsx": {
+      "count": 66,
+      "reason": "存量设置页使用共享 CSS 按钮/输入原语"
+    },
+    "frontend/src/components/Sidebar.tsx": {
+      "count": 35,
+      "reason": "存量侧栏使用共享 CSS 按钮/输入原语"
+    },
+    "frontend/src/components/Workbench.tsx": {
+      "count": 62,
+      "reason": "存量工作台使用共享 CSS 按钮/输入原语"
+    },
+    "frontend/src/components/ui/ErrorBanner.tsx": {
+      "count": 1,
+      "reason": "共享 ErrorBanner 自身的 .mini-btn 关闭按钮"
+    },
+    "frontend/src/components/ui/Toggle.tsx": {
+      "count": 1,
+      "reason": "共享 Toggle 自身的 role=switch 原生按钮"
+    },
+    "frontend/src/components/usage.tsx": {
+      "count": 1,
+      "reason": "UsagePopover 自身的关闭按钮"
+    },
+    "frontend/src/voice/VoiceProvider.tsx": {
+      "count": 5,
+      "reason": "语音模型下载弹窗使用共享 .primary / .ghost 原语"
+    }
+  }
+}
