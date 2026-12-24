@@ -33,8 +33,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from freehand import (__version__, a2a, agui, attachments, bot_api, bots, connections, events, export, items, mcp,
-                      modelicons, runners, schedules, session, ui, usercommands, workbench)
+from freehand import (__version__, a2a, agui, attachments, bot_api, bots, connections, deploy, events, export, items,
+                      mcp, modelicons, runners, schedules, session, ui, usercommands, workbench)
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.html_preview import HTML_FILES, HTMLPreviews
 from freehand.runtime import auth, providers
@@ -710,12 +710,7 @@ class Hub:
         target = {
             "runner_id": rid,
             "runner_name": matched["name"],
-            **{
-                k: str(data[k]).strip()
-                for k in ("local_path", "repo_url", "branch", "project_name", "compose_file",
-                          "dockerfile", "image", "container", "port_map", "health_url")
-                if data.get(k) and str(data[k]).strip()
-            },
+            **deploy.clean_fields(data),
         }
         session.update_info(c.dir, {"deploy_target": target})
         c.emit({"type": "flags", "state": c.state()})
@@ -725,18 +720,16 @@ class Hub:
         c = self.controller(sid)
         info = session.info(c.dir)
         bound = info.get("deploy_target") if isinstance(info.get("deploy_target"), dict) else {}
-        merged = {**bound, **{k: v for k, v in (overrides or {}).items() if v not in (None, "")}}
-        rid = str(merged.get("runner_id") or "").strip()
+        overrides = overrides if isinstance(overrides, dict) else {}
+        merged = {**bound, **deploy.clean_fields(overrides)}
+        try:
+            rid = deploy.check_target(bound, overrides.get("runner_id"), bool(overrides.get("override", False)))
+        except deploy.DeployError as exc:
+            raise ApiError(400, str(exc)) from None
         if not rid:
-            online = [{"id": r["id"], "name": r["name"], "os": (r.get("capabilities") or {}).get("os")}
-                      for r in self.runners.list_runners() if r["online"]]
+            online = deploy.online_rows(self.runners.list_runners())
             raise ApiError(400, f"No deploy target bound to this session. Online runners: {json.dumps(online, ensure_ascii=False)}")
-        params = {
-            k: str(merged[k]).strip()
-            for k in ("repo_url", "branch", "local_path", "project_name", "compose_file",
-                      "dockerfile", "image", "container", "port_map", "health_url")
-            if merged.get(k) and str(merged[k]).strip()
-        }
+        params = deploy.clean_fields(merged)
         if not params.get("repo_url") and not params.get("local_path"):
             raise ApiError(400, "Provide repo_url or local_path in the session deploy target.")
         job = self.runners.enqueue_job(rid, "deploy", params)
@@ -1873,12 +1866,7 @@ class Handler(BaseHTTPRequestHandler):
                     return {"job": hub.runners.wait_job(job["id"], timeout_s=timeout_s)}
                 return {"job": job}
             if action == "deploy":
-                params = {
-                    k: str(data[k]).strip()
-                    for k in ("repo_url", "branch", "local_path", "project_name", "compose_file",
-                              "dockerfile", "image", "container", "port_map", "health_url")
-                    if data.get(k)
-                }
+                params = deploy.clean_fields(data)
                 if not params.get("repo_url") and not params.get("local_path"):
                     raise ApiError(400, "Provide repo_url or local_path to deploy.")
                 return {"job": hub.runners.enqueue_job(rid, "deploy", params)}

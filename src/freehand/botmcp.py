@@ -11,7 +11,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from freehand import __version__
+from freehand import __version__, deploy
 from freehand.runtime import pylaunch
 from freehand.botclient import BotClientError, get, patch, post, quote
 
@@ -44,6 +44,16 @@ def _current_session_id() -> str | None:
     if raw_dir:
         return Path(raw_dir).name or None
     return None
+
+
+def _bound_target(sid: str | None) -> dict[str, Any]:
+    if not sid:
+        return {}
+    try:
+        bt = get(f"/api/sessions/{quote(sid)}/deploy-target")
+        return bt["deploy_target"] if isinstance(bt.get("deploy_target"), dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def _schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -409,35 +419,19 @@ def call_tool(name: str, args: dict[str, Any]) -> str:
         return _json(data)
     if name == "runner_deploy":
         sid = _current_session_id()
-        bound: dict[str, Any] = {}
-        if sid:
-            try:
-                bt = get(f"/api/sessions/{quote(sid)}/deploy-target")
-                if isinstance(bt.get("deploy_target"), dict):
-                    bound = bt["deploy_target"]
-            except Exception:  # noqa: BLE001
-                bound = {}
-        asked_rid = str(args.get("runner_id") or "").strip()
+        bound = _bound_target(sid)
         bound_rid = str(bound.get("runner_id") or "").strip()
-        override = bool(args.get("override", False))
-
-        if bound_rid and asked_rid and asked_rid != bound_rid and not override:
-            raise ToolError(
-                f"This session is bound to runner {bound.get('runner_name') or bound_rid} ({bound_rid}), "
-                f"not {asked_rid}. Ask the user before switching, or pass override=true / update session_deploy_target."
-            )
-        rid = asked_rid or bound_rid
+        try:
+            rid = deploy.check_target(bound, args.get("runner_id"), bool(args.get("override", False)))
+        except deploy.DeployError as exc:
+            raise ToolError(str(exc)) from None
         if not rid:
-            avail = get("/api/runners").get("runners", [])
-            online = [{"id": r.get("id"), "name": r.get("name"), "os": (r.get("capabilities") or {}).get("os")}
-                      for r in avail if r.get("online")]
+            online = deploy.online_rows(get("/api/runners").get("runners", []))
             raise ToolError(
                 "No target runner specified and this session has no bound deploy_target. "
                 f"Please ask the user which machine to deploy to (online: {_json(online)})."
             )
-        merged = {**bound, **{k: v for k, v in args.items() if v not in (None, "")}}
-        body = {k: merged[k] for k in ("repo_url", "branch", "local_path", "project_name", "compose_file",
-                                       "dockerfile", "image", "container", "port_map", "health_url") if merged.get(k)}
+        body = deploy.clean_fields({**bound, **deploy.clean_fields(args)})
         if sid and rid == bound_rid:
             data = post(f"/api/sessions/{quote(sid)}/deploy-now", body)
         else:
@@ -448,27 +442,13 @@ def call_tool(name: str, args: dict[str, Any]) -> str:
         if not cmd:
             raise ToolError("command is required.")
         sid = _current_session_id()
-        bound: dict[str, Any] = {}
-        if sid:
-            try:
-                bt = get(f"/api/sessions/{quote(sid)}/deploy-target")
-                if isinstance(bt.get("deploy_target"), dict):
-                    bound = bt["deploy_target"]
-            except Exception:  # noqa: BLE001
-                bound = {}
-        asked_rid = str(args.get("runner_id") or "").strip()
-        bound_rid = str(bound.get("runner_id") or "").strip()
-        override = bool(args.get("override", False))
-        if bound_rid and asked_rid and asked_rid != bound_rid and not override:
-            raise ToolError(
-                f"This session is bound to runner {bound.get('runner_name') or bound_rid} ({bound_rid}), "
-                f"not {asked_rid}. Ask the user before switching, or pass override=true / update session_deploy_target."
-            )
-        rid = asked_rid or bound_rid
+        bound = _bound_target(sid)
+        try:
+            rid = deploy.check_target(bound, args.get("runner_id"), bool(args.get("override", False)))
+        except deploy.DeployError as exc:
+            raise ToolError(str(exc)) from None
         if not rid:
-            avail = get("/api/runners").get("runners", [])
-            online = [{"id": r.get("id"), "name": r.get("name"), "os": (r.get("capabilities") or {}).get("os")}
-                      for r in avail if r.get("online")]
+            online = deploy.online_rows(get("/api/runners").get("runners", []))
             raise ToolError(
                 "No target runner specified and this session has no bound deploy_target. "
                 f"Please ask the user which machine to run on (online: {_json(online)})."

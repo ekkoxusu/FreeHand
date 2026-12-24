@@ -6,7 +6,18 @@ import threading
 
 import pytest
 
-from freehand import botmcp, runners
+from freehand import botmcp, daemon, runners, server
+
+
+def _serve(tmp_path):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    httpd, hub = server.make_server(tmp_path, 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    state = {"url": server.address(httpd, hub), "token": hub.token, "pid": 0}
+    path = daemon.state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state), encoding="utf-8")
+    return httpd, hub, path
 
 
 def test_runner_lifecycle_poll_deploy_cancel_and_revoke(isolated_home):
@@ -73,42 +84,10 @@ def test_runner_lifecycle_poll_deploy_cancel_and_revoke(isolated_home):
     assert exc_info.value.status == 401
 
 
-def test_botmcp_runner_tools_forward_requests(monkeypatch):
-    names = {t["name"] for t in botmcp.TOOLS}
-    assert {"runner_list", "runner_install_env", "runner_deploy", "runner_job_status"} <= names
+def test_runner_binding_guardrails_and_mcp_tools_over_http(tmp_path, isolated_home, monkeypatch):
+    from freehand import bots
 
-    calls: list[tuple[str, str, dict]] = []
-
-    def fake_get(path: str, **params):
-        calls.append(("GET", path, params))
-        if path == "/api/runners":
-            return {"runners": [{"id": "rn-1", "online": True}], "jobs": []}
-        return {"id": "job-1", "status": "done", "logs": ["ok"]}
-
-    def fake_post(path: str, body: dict, timeout: float = 30.0):
-        calls.append(("POST", path, body))
-        return {"job": {"id": "job-1", "status": "queued"}}
-
-    monkeypatch.setenv("FREEHAND_BOT_ID", "default")
-    monkeypatch.setattr(botmcp, "get", fake_get)
-    monkeypatch.setattr(botmcp, "post", fake_post)
-
-    out = json.loads(botmcp.call_tool("runner_list", {}))
-    assert out["runners"][0]["id"] == "rn-1"
-
-    dep = json.loads(botmcp.call_tool("runner_deploy", {"runner_id": "rn-1", "repo_url": "https://example.com/a.git"}))
-    assert dep["id"] == "job-1"
-    assert calls[-1][1] == "/api/runners/rn-1/deploy"
-
-    st = json.loads(botmcp.call_tool("runner_job_status", {"job_id": "job-1"}))
-    assert st["status"] == "done"
-
-
-def test_session_deploy_target_binding_and_mcp_guardrails(tmp_path, isolated_home, monkeypatch):
-    from freehand import bots, server
-
-    isolated_home.mkdir(parents=True)
-    hub = server.Hub(tmp_path)
+    httpd, hub, state_path = _serve(tmp_path / "serve")
     try:
         bots.ensure_default()
         sid = hub.ensure_primary_session("default")
@@ -116,53 +95,55 @@ def test_session_deploy_target_binding_and_mcp_guardrails(tmp_path, isolated_hom
         r2 = hub.runners.create_runner("Win Dev")["runner"]["id"]
         hub.runners.poll(r1, capabilities={"os": "darwin", "docker_ready": True}, wait_s=0.01)
         hub.runners.poll(r2, capabilities={"os": "windows", "docker_ready": True}, wait_s=0.01)
+        monkeypatch.setenv("FREEHAND_BOT_ID", "default")
+        monkeypatch.setenv("FREEHAND_SESSION_ID", sid)
 
-        # Bind session to r1
-        saved = hub.set_deploy_target(sid, {"runner_id": r1, "repo_url": "https://example.com/demo.git", "branch": "main"})
+        names = {t["name"] for t in botmcp.TOOLS}
+        assert {"runner_list", "runner_install_env", "runner_deploy", "runner_job_status"} <= names
+
+        listed = json.loads(botmcp.call_tool("runner_list", {}))
+        assert {r["id"] for r in listed["runners"]} == {r1, r2}
+        assert all(r["online"] for r in listed["runners"])
+
+        saved = json.loads(botmcp.call_tool("session_deploy_target", {
+            "runner_id": r1, "local_path": "~/work",
+            "repo_url": "https://example.com/demo.git", "branch": "main",
+        }))
         assert saved["deploy_target"]["runner_id"] == r1
         assert saved["deploy_target"]["runner_name"] == "Mac Studio"
         assert saved["deploy_target"]["online"] is True
 
-        # Deploy via session binding directly
-        deployed = hub.deploy_session_target(sid)
-        assert deployed["job"]["runner_id"] == r1
-        assert deployed["last_deploy"]["runner_id"] == r1
+        # Omitting runner_id inherits the bound target and its fields.
+        deployed = json.loads(botmcp.call_tool("runner_deploy", {}))
+        assert deployed["runner_id"] == r1
+        assert deployed["params"]["repo_url"] == "https://example.com/demo.git"
+        assert deployed["params"]["branch"] == "main"
 
-        # MCP guardrails: mock HTTP calls against this hub
-        def fake_get(path: str, **params):
-            if path == f"/api/sessions/{sid}/deploy-target":
-                return hub.get_deploy_target(sid)
-            if path == "/api/runners":
-                return {"runners": hub.runners.list_runners()}
-            raise AssertionError(path)
-
-        def fake_post(path: str, body: dict, timeout: float = 30.0):
-            if path == f"/api/sessions/{sid}/deploy-now":
-                return hub.deploy_session_target(sid, body)
-            if path == f"/api/runners/{r2}/deploy":
-                return {"job": hub.runners.enqueue_job(r2, "deploy", body)}
-            raise AssertionError(path)
-
-        monkeypatch.setenv("FREEHAND_BOT_ID", "default")
-        monkeypatch.setenv("FREEHAND_SESSION_ID", sid)
-        monkeypatch.setattr(botmcp, "get", fake_get)
-        monkeypatch.setattr(botmcp, "post", fake_post)
-
-        # Omitting runner_id inherits bound r1
-        j1 = json.loads(botmcp.call_tool("runner_deploy", {}))
-        assert j1["runner_id"] == r1
-
-        # Different runner_id without override is blocked
-        with pytest.raises(botmcp.ToolError, match="bound to runner"):
+        # A different runner without override is refused; override=true is allowed.
+        with pytest.raises(botmcp.ToolError, match="bound to runner Mac Studio"):
             botmcp.call_tool("runner_deploy", {"runner_id": r2})
+        other = json.loads(botmcp.call_tool("runner_deploy", {"runner_id": r2, "override": True}))
+        assert other["runner_id"] == r2
 
-        # With override=True is allowed
-        j2 = json.loads(botmcp.call_tool("runner_deploy", {"runner_id": r2, "override": True}))
-        assert j2["runner_id"] == r2
+        exec_job = json.loads(botmcp.call_tool("runner_exec", {"command": "echo hi", "wait": False}))
+        assert exec_job["runner_id"] == r1
+        assert exec_job["params"]["command"] == "echo hi"
+        assert exec_job["params"]["workdir"] == "~/work"
+        with pytest.raises(botmcp.ToolError, match="bound to runner"):
+            botmcp.call_tool("runner_exec", {"command": "echo hi", "runner_id": r2})
 
-        # Clearing binding makes unbound runner_deploy refuse to guess
-        hub.set_deploy_target(sid, {"clear": True})
-        with pytest.raises(botmcp.ToolError, match="no bound deploy_target"):
+        status = json.loads(botmcp.call_tool("runner_job_status", {"job_id": deployed["id"]}))
+        assert status["id"] == deployed["id"]
+        assert status["type"] == "deploy"
+
+        cleared = json.loads(botmcp.call_tool("session_deploy_target", {"clear": True}))
+        assert cleared["deploy_target"] is None
+
+        # Clearing the binding makes runner_deploy refuse to guess and list online runners.
+        with pytest.raises(botmcp.ToolError, match="no bound deploy_target") as exc_info:
             botmcp.call_tool("runner_deploy", {})
+        assert "Mac Studio" in str(exc_info.value)
     finally:
-        hub.close()
+        httpd.shutdown()
+        httpd.server_close()
+        state_path.unlink(missing_ok=True)
