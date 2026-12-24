@@ -172,6 +172,7 @@ const zh: Record<string, string> = {
   "Interrupted after {duration}": "{duration} 后中断",
   "Interrupted": "已中断",
   "Stopping…": "正在停止…",
+  "Jump to latest": "跳到最新",
   "Worked": "已完成",
   "Attach images or files": "附加图片或文件",
   "Attached files": "附件",

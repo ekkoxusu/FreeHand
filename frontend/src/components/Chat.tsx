@@ -9,14 +9,11 @@ import {
   readBlobAsBase64,
   readFileAsText,
 } from "../api";
-import { Markdown } from "./Markdown";
-import { JsonRenderCard, LegacyOpenUICard, normalizeCardAction, type CardActionEvent } from "../jsonrender/JsonRenderCard";
+import { normalizeCardAction, type CardActionEvent } from "../jsonrender/JsonRenderCard";
 import { Modal } from "./Modal";
 import { ErrorBanner } from "./ui/ErrorBanner";
-import { ChangesRollup } from "./ui/ChangesRollup";
-import { StatBadge } from "./ui/StatBadge";
-import { TurnStatusHeader } from "./ui/TurnStatusHeader";
 import { ChangesModal, ContextModal, ModelPicker, RewindModal } from "./ChatModals";
+import { Transcript, IconQuote } from "./Transcript";
 import { useI18n } from "../i18n";
 import { UsagePopover, liveParts } from "./usage";
 import { useVoiceCapture } from "../voice/useVoiceCapture";
@@ -24,89 +21,33 @@ import { useVoiceModel } from "../voice/VoiceProvider";
 import { voiceSupported } from "../voice/engine";
 import { composeDictation } from "../voice/transcript";
 import { BotAvatar } from "./BotAvatar";
+import { DeltaCoalescer } from "../chat/coalescer";
 import {
   IMAGE_ONLY_TEXT,
   MAX_IMAGE_BYTES,
   appendAssistantDelta,
   appendReasoningDelta,
   appendToolArgs,
-  changeFilesOf,
+  applyDeltaBatch,
+  buildTimelineIndex,
   closeAssistantStream,
   closeReasoningStream,
   finishLatestToolByName,
   finishToolByCallId,
-  formatTurnDuration,
   groupTurns,
   mapHistory,
   mapHistoryTurnFacts,
-  parseArgs,
+  reconcileHistory,
   splitSentFiles,
   startToolItem,
   summarizeTurn,
   withFiles,
   type FileRef,
   type Item,
-  type ThinkingSummary,
+  type TimelineIndex,
   type TurnFacts,
 } from "../chat/timeline";
-import { streamAguiRun, subscribeSessionEvents } from "../chat/stream";
-
-function IconCopy() {
-  return (
-    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="5.5" y="5.5" width="8" height="8" rx="1.6" />
-      <path d="M10.5 5.5V3.6A1.6 1.6 0 0 0 8.9 2H3.6A1.6 1.6 0 0 0 2 3.6v5.3a1.6 1.6 0 0 0 1.6 1.6h1.9" />
-    </svg>
-  );
-}
-
-function IconCheck() {
-  return (
-    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M3.2 8.4 6.5 11.7 12.8 4.8" />
-    </svg>
-  );
-}
-
-function IconQuote() {
-  return (
-    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M6.5 6.2H3.4a1.2 1.2 0 0 0-1.2 1.2v2.4a1.2 1.2 0 0 0 1.2 1.2h1.9a1.2 1.2 0 0 0 1.2-1.2V6.2Zm0 0c0-1.9-1-3-2.6-3.4" />
-      <path d="M13.8 6.2h-3.1a1.2 1.2 0 0 0-1.2 1.2v2.4a1.2 1.2 0 0 0 1.2 1.2h1.9a1.2 1.2 0 0 0 1.2-1.2V6.2Zm0 0c0-1.9-1-3-2.6-3.4" />
-    </svg>
-  );
-}
-
-function IconRecall() {
-  return (
-    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M5.5 4.2 2.4 7.3l3.1 3.1" />
-      <path d="M2.6 7.3h6.9a4 4 0 0 1 0 8H7.2" />
-    </svg>
-  );
-}
-
-function IconRewind() {
-  return (
-    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M2.6 6.2A5.8 5.8 0 1 1 3 10.6" />
-      <path d="M2.4 3.2v3.2h3.2" />
-      <path d="M8 5.2v3l2 1.2" />
-    </svg>
-  );
-}
-
-function IconBranch() {
-  return (
-    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="4.5" cy="3.5" r="1.7" />
-      <circle cx="4.5" cy="12.5" r="1.7" />
-      <circle cx="11.5" cy="6.2" r="1.7" />
-      <path d="M4.5 5.2v5.6" />
-      <path d="M4.5 10.8c0-2.6 7-1.6 7-2.9" />
-    </svg>
-  );
-}
+import { streamAguiRun, subscribeSessionEvents, type SessionEventStatus } from "../chat/stream";
 
 interface Props {
   sessionId: string;
@@ -193,65 +134,6 @@ function StopIcon() {
   );
 }
 
-function ThinkingBlock({
-  thinking,
-  active,
-  showThinking,
-}: {
-  thinking: ThinkingSummary;
-  active: boolean;
-  showThinking: string;
-}) {
-  const { t, lang } = useI18n();
-  const live = active || thinking.streaming;
-  const [open, setOpen] = useState(() => showThinking === "full" && live);
-  const wasLive = useRef(live);
-  const bodyId = useId();
-  useEffect(() => {
-    if (!wasLive.current && live) {
-      if (showThinking === "full") setOpen(true);
-    } else if (wasLive.current && !live) {
-      setOpen(false);
-    }
-    wasLive.current = live;
-  }, [live, showThinking]);
-  if (showThinking === "off") return null;
-  return (
-    <section className="reasoning">
-      <button
-        type="button"
-        className="reasoning-toggle"
-        aria-expanded={open}
-        aria-controls={bodyId}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <span className="reasoning-chevron" aria-hidden="true">
-          {open ? "▾" : "▸"}
-        </span>
-        <span>
-          {thinking.streaming
-            ? t("Thinking…")
-            : thinking.startedAt != null && thinking.endedAt != null && thinking.endedAt > thinking.startedAt
-              ? t("Thought for {duration}", {
-                  duration: formatTurnDuration(Math.max(1, Math.round(thinking.endedAt - thinking.startedAt)), lang),
-                })
-              : t("Thought")}
-        </span>
-      </button>
-      <div id={bodyId} className="reasoning-body" hidden={!open}>
-        {thinking.segments.map((segment, i) => (
-          <pre className="reasoning-step" key={i}>
-            {segment}
-          </pre>
-        ))}
-        {thinking.streaming && !thinking.segments.length ? (
-          <span className="muted small">{t("Thinking…")}</span>
-        ) : null}
-      </div>
-    </section>
-  );
-}
-
 const LOCAL_COMMANDS: [string, string][] = [
   ["/new", "start a new session in this folder"],
   ["/model", "switch the model"],
@@ -296,6 +178,13 @@ export function Chat({
   const itemsRef = useRef<Item[]>([]);
   const [turnFacts, setTurnFacts] = useState<Record<string, TurnFacts>>({});
   const [collapsedTurns, setCollapsedTurns] = useState<Record<string, boolean>>({});
+  const [disclosures, setDisclosures] = useState<Record<string, boolean>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("freehand.disclosures") || "{}");
+    } catch {
+      return {};
+    }
+  });
   const [state, setState] = useState<any>(null);
   const [ticket, setTicket] = useState("");
   const [ticketExpires, setTicketExpires] = useState(0);
@@ -316,6 +205,13 @@ export function Chat({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [selPop, setSelPop] = useState<{ x: number; y: number; text: string; role: "user" | "assistant" } | null>(null);
   const logRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const followingRef = useRef(true);
+  const programmaticRef = useRef(false);
+  const [atBottom, setAtBottom] = useState(true);
+  const [reconnecting, setReconnecting] = useState(false);
+  const timelineIndexRef = useRef<{ items: Item[]; index: TimelineIndex } | null>(null);
+  const coalescerRef = useRef<DeltaCoalescer | null>(null);
   const [deployTarget, setDeployTarget] = useState<any | null>(null);
   const [lastDeploy, setLastDeploy] = useState<any | null>(null);
   const [deployModalOpen, setDeployModalOpen] = useState(false);
@@ -346,7 +242,6 @@ export function Chat({
   const [filePopup, setFilePopup] = useState<string[]>([]);
   const [historyNav, setHistoryNav] = useState<{ list: string[]; at: number }>({ list: [], at: -1 });
   const [modelMeta, setModelMeta] = useState<any>(null);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const runningRef = useRef(false);
@@ -426,9 +321,115 @@ export function Chat({
     if (settingsValues?.show_thinking) setShowThinking(settingsValues.show_thinking);
   }, [settingsValues]);
 
-  const scrollToBottom = () => {
-    requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ block: "end", behavior: "auto" }));
-  };
+  const userGestureRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
+
+  /** Direct scrollTop write (never scrollIntoView) so outer containers are never scrolled. */
+  const scrollToEnd = useCallback((force = false) => {
+    if (!force && !followingRef.current) return;
+    const el = logRef.current;
+    if (!el) return;
+    if (force) {
+      followingRef.current = true;
+      setAtBottom(true);
+    }
+    userGestureRef.current = false;
+    programmaticRef.current = true;
+    el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
+    requestAnimationFrame(() => {
+      const cur = logRef.current;
+      if (cur && cur.scrollHeight - cur.clientHeight - cur.scrollTop <= 4) programmaticRef.current = false;
+    });
+  }, []);
+
+  const onLogScroll = useCallback(() => {
+    const el = logRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.clientHeight - el.scrollTop;
+    const prevTop = lastScrollTopRef.current;
+    lastScrollTopRef.current = el.scrollTop;
+    if (programmaticRef.current) {
+      if (distance <= 4) {
+        setAtBottom(true);
+        programmaticRef.current = false;
+      }
+      return;
+    }
+    if (distance <= 4) {
+      if (!followingRef.current) followingRef.current = true;
+      setAtBottom(true);
+    } else if (distance > 48 && (userGestureRef.current || el.scrollTop < prevTop - 1)) {
+      // Only a real upward scroll detaches; browser clamping on content shrink must not.
+      if (followingRef.current) followingRef.current = false;
+      setAtBottom(false);
+    }
+  }, []);
+
+  const onLogGesture = useCallback(() => {
+    userGestureRef.current = true;
+    programmaticRef.current = false;
+  }, []);
+
+  useEffect(() => {
+    const log = logRef.current;
+    const content = contentRef.current;
+    if (!log || !content || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (followingRef.current) scrollToEnd();
+    });
+    ro.observe(log);
+    ro.observe(content);
+    return () => ro.disconnect();
+  }, [scrollToEnd]);
+
+  /** One indexed copy per ~48ms frame instead of a full-table scan/copy per token. */
+  const patchItems = useCallback((fn: (prev: Item[], index: TimelineIndex) => Item[]) => {
+    setItems((prev) => {
+      const cached = timelineIndexRef.current;
+      const idx = cached && cached.items === prev ? cached.index : buildTimelineIndex(prev);
+      const next = fn(prev, idx);
+      timelineIndexRef.current = { items: next, index: buildTimelineIndex(next) };
+      return next;
+    });
+  }, []);
+
+  const getCoalescer = useCallback(() => {
+    if (!coalescerRef.current) {
+      coalescerRef.current = new DeltaCoalescer((batch) => {
+        patchItems((prev, idx) => applyDeltaBatch(prev, batch, idx).items);
+      });
+    }
+    return coalescerRef.current;
+  }, [patchItems]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) coalescerRef.current?.flush();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      coalescerRef.current?.cancel();
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("freehand.disclosures", JSON.stringify(disclosures));
+    } catch {
+      // storage disabled
+    }
+  }, [disclosures]);
+
+  const toggleDisclosure = useCallback((key: string, currentOpen: boolean) => {
+    setDisclosures((prev) => {
+      const next = { ...prev, [key]: !currentOpen };
+      const keys = Object.keys(next);
+      if (keys.length > 512) delete next[keys[0]];
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     async function refreshTicket(held: string, id: string) {
@@ -451,7 +452,8 @@ export function Chat({
   }, [ticket, ticketExpires, sessionId]);
 
   const applyHistoryFacts = useCallback((history: any[]) => {
-    setTurnFacts(Object.fromEntries(mapHistoryTurnFacts(Array.isArray(history) ? history : [])));
+    const next = Object.fromEntries(mapHistoryTurnFacts(Array.isArray(history) ? history : []));
+    setTurnFacts((prev) => ({ ...prev, ...next }));
   }, []);
 
   const recordTurnEndFacts = useCallback((ev: any) => {
@@ -467,9 +469,9 @@ export function Chat({
   }, []);
 
   const loadSession = useCallback(
-    async (id: string) => {
+    async (id: string, reconcile = true) => {
       setLoading(true);
-      setError("");
+      if (!reconcile) setError("");
       try {
         const data = await apiGet(`/api/sessions/${encodeURIComponent(id)}?history=recent`);
         if (sessionId !== id) return;
@@ -478,12 +480,17 @@ export function Chat({
         setTicket(nextTicket);
         ticketRef.current = nextTicket;
         setTicketExpires(Date.now() + Number(data.asset_ticket_expires_in || 0) * 1000);
-        setItems(mapHistory(Array.isArray(data.history) ? data.history : [], id, nextTicket));
+        const mapped = mapHistory(Array.isArray(data.history) ? data.history : [], id, nextTicket);
+        setItems((prev) => {
+          const next = reconcile ? reconcileHistory(prev, mapped) : mapped;
+          timelineIndexRef.current = { items: next, index: buildTimelineIndex(next) };
+          return next;
+        });
         applyHistoryFacts(data.history);
         setOlderCursor(data.older || null);
         if (data.state?.busy) setRunning(Boolean(data.state.busy));
         loaded.current = true;
-        scrollToBottom();
+        scrollToEnd();
       } catch (e) {
         if (sessionId !== id) return;
         setError(errorText(e));
@@ -491,7 +498,7 @@ export function Chat({
         if (sessionId === id) setLoading(false);
       }
     },
-    [sessionId, applyHistoryFacts],
+    [sessionId, applyHistoryFacts, scrollToEnd],
   );
 
   useEffect(() => {
@@ -500,6 +507,10 @@ export function Chat({
     setRunning(false);
     setError("");
     setItems([]);
+    timelineIndexRef.current = null;
+    coalescerRef.current?.cancel();
+    followingRef.current = true;
+    setAtBottom(true);
     setTurnFacts({});
     setCollapsedTurns({});
     setState(null);
@@ -520,7 +531,7 @@ export function Chat({
     loadedDraftSessionRef.current = sessionId;
     setImages([]);
     setFiles([]);
-    void loadSession(sessionId);
+    void loadSession(sessionId, false);
     apiGet(`/api/commands?session=${encodeURIComponent(sessionId)}`)
       .then((d) => setCommands(Array.isArray(d.commands) ? d.commands : []))
       .catch(() => setCommands([]));
@@ -544,10 +555,6 @@ export function Chat({
   }, [draft, sessionId]);
 
   useEffect(() => {
-    scrollToBottom();
-  }, [items.length]);
-
-  useEffect(() => {
     if (!menuOpen) return;
     const close = () => setMenuOpen(false);
     document.addEventListener("click", close);
@@ -561,6 +568,11 @@ export function Chat({
     let sseTextId: string | null = null;
     let sseReasoningId: string | null = null;
     let sseToolCount = 0;
+    let lastSeq = -Infinity;
+    const coalescer = new DeltaCoalescer((batch) => {
+      patchItems((prev, idx) => applyDeltaBatch(prev, batch, idx).items);
+    });
+    coalescerRef.current = coalescer;
     const scheduleReload = (delay = 180) => {
       clearTimeout(reloadTimer);
       reloadTimer = window.setTimeout(() => {
@@ -568,27 +580,56 @@ export function Chat({
       }, delay);
     };
     const closeText = () => {
+      coalescer.flush();
       if (sseTextId) {
         const id = sseTextId;
-        setItems((prev) => closeAssistantStream(prev, id));
+        patchItems((prev, idx) => closeAssistantStream(prev, id, idx));
       }
       sseTextId = null;
     };
     const closeReasoning = () => {
+      coalescer.flush();
       if (sseReasoningId) {
         const id = sseReasoningId;
-        setItems((prev) => closeReasoningStream(prev, id));
+        patchItems((prev, idx) => closeReasoningStream(prev, id, idx));
       }
       sseReasoningId = null;
     };
+    const onStatus = (status: SessionEventStatus) => {
+      if (!cancelled) setReconnecting(status !== "connected");
+    };
     const unsubscribe = subscribeSessionEvents({
       sessionId,
+      onStatus,
       onEvent: (ev) => {
+        if (ev.seq !== undefined && ev.seq !== null) {
+          if (Number(ev.seq) <= lastSeq) return;
+          lastSeq = Number(ev.seq);
+        }
         if (ev.state) {
           setState((prev: any) => ({ ...prev, ...ev.state }));
         }
         const own = ownStreamRef.current;
         const type = ev.type;
+        if (type === "text" && !own) {
+          const delta = String(ev.delta || "");
+          if (!delta) return;
+          coalescer.flushOtherThan("text");
+          closeReasoning();
+          const id = (sseTextId ||= `sse-assistant-${crypto.randomUUID()}`);
+          coalescer.push("text", id, delta);
+          return;
+        }
+        if (type === "reasoning" && !own) {
+          const delta = String(ev.delta || "");
+          if (!delta) return;
+          coalescer.flushOtherThan("reasoning");
+          closeText();
+          const id = (sseReasoningId ||= `sse-reasoning-${crypto.randomUUID()}`);
+          coalescer.push("reasoning", id, delta);
+          return;
+        }
+        coalescer.flush();
         if (type === "title") {
           setState((prev: any) => (prev ? { ...prev, title: ev.title } : prev));
           callbacksRef.current.onTitleChanged?.();
@@ -623,18 +664,6 @@ export function Chat({
             scheduleReload();
           }
           callbacksRef.current.onSessionMetaChanged?.();
-        } else if (type === "text" && !own) {
-          const delta = String(ev.delta || "");
-          if (!delta) return;
-          closeReasoning();
-          const id = (sseTextId ||= `sse-assistant-${crypto.randomUUID()}`);
-          setItems((prev) => appendAssistantDelta(prev, id, delta));
-        } else if (type === "reasoning" && !own) {
-          const delta = String(ev.delta || "");
-          if (!delta) return;
-          closeText();
-          const id = (sseReasoningId ||= `sse-reasoning-${crypto.randomUUID()}`);
-          setItems((prev) => appendReasoningDelta(prev, id, delta));
         } else if ((type === "block_end" || type === "model_call") && !own) {
           closeText();
           closeReasoning();
@@ -656,8 +685,8 @@ export function Chat({
             ok: ev.ok !== false && !ev.interrupted,
             status: String(ev.status || ""),
           };
-          setItems((prev) => ev.callId
-            ? finishToolByCallId(prev, String(ev.callId), result)
+          patchItems((prev, idx) => ev.callId
+            ? finishToolByCallId(prev, String(ev.callId), result, idx)
             : finishLatestToolByName(prev, String(ev.name || ""), result));
         } else if (type === "external" && !own) {
           scheduleReload(60);
@@ -669,9 +698,11 @@ export function Chat({
     return () => {
       cancelled = true;
       clearTimeout(reloadTimer);
+      coalescer.cancel();
+      if (coalescerRef.current === coalescer) coalescerRef.current = null;
       unsubscribe();
     };
-  }, [sessionId, loadSession, recordTurnEndFacts]);
+  }, [sessionId, loadSession, recordTurnEndFacts, patchItems]);
 
   const updateSessionState = async (patch: Record<string, any>) => {
     try {
@@ -790,6 +821,7 @@ export function Chat({
   const sendViaAgui = async (text: string, imgs: { name: string; mime: string; data: string }[]) => {
     ownStreamRef.current = true;
     abortRef.current = new AbortController();
+    const coalescer = getCoalescer();
     let openTextId: string | null = null;
     let openReasoningId: string | null = null;
     try {
@@ -801,43 +833,46 @@ export function Chat({
         onEvent: (ev) => {
           if (!ev || typeof ev !== "object") return;
           const type = ev.type;
+          if (type === "TEXT_MESSAGE_CONTENT") {
+            const id = ev.messageId || openTextId;
+            if (id) coalescer.push("text", id, String(ev.delta || ""));
+            return;
+          }
+          if (type === "REASONING_MESSAGE_CONTENT") {
+            const id = ev.messageId || openReasoningId;
+            if (id) coalescer.push("reasoning", id, String(ev.delta || ""));
+            return;
+          }
+          // Structural events flush queued text/reasoning first so order and tail characters are exact.
+          coalescer.flush();
           if (type === "TEXT_MESSAGE_START") {
             openTextId = ev.messageId;
-            setItems((prev) => closeReasoningStream(appendAssistantDelta(prev, ev.messageId, "")));
-          } else if (type === "TEXT_MESSAGE_CONTENT") {
-            const id = ev.messageId || openTextId;
-            if (!id) return;
-            setItems((prev) => appendAssistantDelta(prev, id, String(ev.delta || "")));
-            scrollToBottom();
+            patchItems((prev, idx) => closeReasoningStream(appendAssistantDelta(prev, ev.messageId, "", idx), null, idx));
           } else if (type === "TEXT_MESSAGE_END") {
             const id = ev.messageId || openTextId;
-            if (id) setItems((prev) => closeAssistantStream(prev, id));
+            if (id) patchItems((prev, idx) => closeAssistantStream(prev, id, idx));
             openTextId = null;
           } else if (type === "REASONING_MESSAGE_START") {
             openReasoningId = ev.messageId;
-            setItems((prev) => appendReasoningDelta(prev, ev.messageId, ""));
-          } else if (type === "REASONING_MESSAGE_CONTENT") {
-            const id = ev.messageId || openReasoningId;
-            if (!id) return;
-            setItems((prev) => appendReasoningDelta(prev, id, String(ev.delta || "")));
+            patchItems((prev, idx) => appendReasoningDelta(prev, ev.messageId, "", idx));
           } else if (type === "REASONING_MESSAGE_END" || type === "REASONING_END") {
-            setItems((prev) => closeReasoningStream(prev));
+            patchItems((prev, idx) => closeReasoningStream(prev, null, idx));
             if (type === "REASONING_END") openReasoningId = null;
           } else if (type === "TOOL_CALL_START") {
-            setItems((prev) =>
-              closeReasoningStream(startToolItem(prev, { callId: ev.toolCallId, name: String(ev.toolCallName || "tool") })),
+            patchItems((prev, idx) =>
+              closeReasoningStream(startToolItem(prev, { callId: ev.toolCallId, name: String(ev.toolCallName || "tool") }), null, idx),
             );
           } else if (type === "TOOL_CALL_ARGS") {
-            setItems((prev) => appendToolArgs(prev, ev.toolCallId, String(ev.delta || "")));
+            patchItems((prev, idx) => appendToolArgs(prev, ev.toolCallId, String(ev.delta || ""), idx));
           } else if (type === "TOOL_CALL_END") {
-            setItems((prev) => finishToolByCallId(prev, ev.toolCallId));
+            patchItems((prev, idx) => finishToolByCallId(prev, ev.toolCallId, undefined, idx));
           } else if (type === "TOOL_CALL_RESULT") {
             const output = typeof ev.content === "string" ? ev.content : JSON.stringify(ev.content);
-            setItems((prev) => finishToolByCallId(prev, ev.toolCallId, {
+            patchItems((prev, idx) => finishToolByCallId(prev, ev.toolCallId, {
               output,
               ok: ev.ok !== false && !ev.interrupted,
               status: String(ev.status || ""),
-            }));
+            }, idx));
           } else if (type === "RUN_ERROR") {
             const msg = String(ev.message || "The run failed.");
             recordTurnEndFacts({ ...ev, status: "error" });
@@ -852,24 +887,16 @@ export function Chat({
         setItems((prev) => [...prev, { kind: "error", id: `err-${crypto.randomUUID()}`, text: msg }]);
       }
     } finally {
+      coalescer.flush();
       ownStreamRef.current = false;
       abortRef.current = null;
       try {
-        const data = await apiGet(`/api/sessions/${encodeURIComponent(sessionId)}?history=recent`);
-        setState(data.state);
-        const nextTicket = data.asset_ticket || ticketRef.current;
-        setTicket(nextTicket);
-        ticketRef.current = nextTicket;
-        setTicketExpires(Date.now() + Number(data.asset_ticket_expires_in || 0) * 1000);
-        setItems(mapHistory(Array.isArray(data.history) ? data.history : [], sessionId, nextTicket));
-        applyHistoryFacts(data.history);
-        setOlderCursor(data.older || null);
-        if (data.state?.title) onTitleChanged?.();
+        await loadSession(sessionId);
+        if (stateRef.current?.title) onTitleChanged?.();
       } catch {
         // keep the streamed timeline if reload failed
       }
       onSessionMetaChanged?.();
-      scrollToBottom();
     }
   };
 
@@ -893,16 +920,29 @@ export function Chat({
       setHistoryNav((prev) => ({ list: text ? [...new Set([text, ...prev.list])].slice(0, 50) : prev.list, at: -1 }));
       const fullText = withFiles(composedText, fileRefs);
       const localImgs = imgs.map((i) => ({ name: i.name, mime: i.mime, data: i.data, url: i.url }));
-      setItems((prev) => [
-        ...prev,
-        {
-          kind: "user",
-          id: `u-${crypto.randomUUID()}`,
-          text: fullText || IMAGE_ONLY_TEXT,
-          pictures: localImgs.map((i) => i.url),
-          imageCount: localImgs.length,
-        },
-      ]);
+      const userText = fullText || IMAGE_ONLY_TEXT;
+      setItems((prev) => {
+        // A failed turn can leave error/tool items after the user row; compare against the last user row.
+        const last = [...prev].reverse().find((x) => x.kind === "user");
+        if (last && last.text === userText &&
+            last.id.startsWith("u-") && (last.imageCount || 0) === localImgs.length &&
+            (last.pictures?.length || 0) === localImgs.length) {
+          return prev; // failed retry: keep the existing unconfirmed user item instead of duplicating it
+        }
+        const next = [
+          ...prev,
+          {
+            kind: "user" as const,
+            id: `u-${crypto.randomUUID()}`,
+            text: userText,
+            pictures: localImgs.map((i) => i.url),
+            imageCount: localImgs.length,
+          },
+        ];
+        timelineIndexRef.current = { items: next, index: buildTimelineIndex(next) };
+        return next;
+      });
+      scrollToEnd(true);
       cancelDictationRef.current();           // what was dictated goes with the message, not back into the input
       setDraft("");
       setQuoted(null);
@@ -954,7 +994,7 @@ export function Chat({
         runningRef.current = false;
       }
     },
-    [cancelSuggestion, reloadAfterAction, sessionId],
+    [cancelSuggestion, reloadAfterAction, sessionId, scrollToEnd],
   );
 
   const runShell = async (text: string) => {
@@ -995,16 +1035,24 @@ export function Chat({
     }
   };
 
-  const stop = async () => {
+  const stop = useCallback(async () => {
+    // Optimistic terminal state: no lingering running turn while the interrupt is in flight.
+    setState((prev: any) => (prev ? { ...prev, stopping: true, busy: false } : prev));
+    const lastUser = [...itemsRef.current].reverse().find((x) => x.kind === "user");
+    if (lastUser) {
+      const key = `turn-${lastUser.id}`;
+      setTurnFacts((prev) => ({ ...prev, [key]: { ...(prev[key] || {}), status: "interrupted", at: Date.now() / 1000 } }));
+    }
+    setRunning(false);
+    runningRef.current = false;
     try {
       await apiPost(`/api/sessions/${encodeURIComponent(sessionId)}/interrupt`, {});
-      setState((prev: any) => (prev ? { ...prev, stopping: true } : prev));
     } catch (e) {
       setError(errorText(e));
     }
-  };
+  }, [sessionId]);
 
-  const onCardAction = (event: CardActionEvent) => {
+  const onCardAction = useCallback((event: CardActionEvent) => {
     if (event.type === "bot_created") {
       onBotsChanged?.();
       return;
@@ -1012,7 +1060,7 @@ export function Chat({
     const action = normalizeCardAction(event);
     if (action.openUrl) window.open(action.openUrl, "_blank", "noopener,noreferrer");
     if (action.send) void submitMessage(action.send, "steer", [], []);
-  };
+  }, [onBotsChanged, submitMessage]);
 
   const readFiles = async (list: FileList | File[] | null, asPath = false) => {
     if (!list || list.length === 0) return;
@@ -1252,7 +1300,7 @@ export function Chat({
     });
   };
 
-  const acceptSuggestion = () => {
+  const acceptSuggestion = useCallback(() => {
     if (!suggestion) return false;
     const text = suggestion;
     setSuggestion("");
@@ -1264,7 +1312,7 @@ export function Chat({
     }
     requestAnimationFrame(() => textareaRef.current?.focus());
     return true;
-  };
+  }, [suggestion]);
 
   const onTextareaKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || (e as any).keyCode === 229) return;
@@ -1355,27 +1403,43 @@ export function Chat({
     }
   };
 
-  const loadOlder = async () => {
+  const loadOlder = useCallback(async () => {
     if (!olderCursor || loadingOlder) return;
     setLoadingOlder(true);
+    followingRef.current = false;
+    setAtBottom(false);
+    const el = logRef.current;
+    const prevHeight = el?.scrollHeight || 0;
+    const prevTop = el?.scrollTop || 0;
     try {
       const data = await apiGet(
         `/api/sessions/${encodeURIComponent(sessionId)}?history=recent&before=${encodeURIComponent(olderCursor)}`,
       );
       const olderItems = mapHistory(Array.isArray(data.history) ? data.history : [], sessionId, ticket, `older-${olderCursor}`);
-      setItems((prev) => [...olderItems, ...prev]);
+      setItems((prev) => {
+        const next = [...olderItems, ...prev];
+        timelineIndexRef.current = { items: next, index: buildTimelineIndex(next) };
+        return next;
+      });
       setOlderCursor(data.older || null);
+      requestAnimationFrame(() => {
+        if (!el) return;
+        programmaticRef.current = true;
+        // Keep the reader's viewport anchored to the same content after prepending history.
+        el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
+        lastScrollTopRef.current = el.scrollTop;
+      });
     } catch (e) {
       setError(errorText(e));
     } finally {
       setLoadingOlder(false);
     }
-  };
+  }, [olderCursor, loadingOlder, sessionId, ticket]);
 
-  const openFileFromChat = (path: string) => {
+  const openFileFromChat = useCallback((path: string) => {
     // Files linked in replies open in the workbench file preview via a custom event.
     window.dispatchEvent(new CustomEvent("freehand-open-file", { detail: { path, sessionId } }));
-  };
+  }, [sessionId]);
 
   useEffect(() => {
     let alive = true;
@@ -1441,13 +1505,13 @@ export function Chat({
     }
   };
 
-  const copyWithFeedback = (id: string, text: string) => {
+  const copyWithFeedback = useCallback((id: string, text: string) => {
     void navigator.clipboard?.writeText(text);
     setCopiedId(id);
     window.setTimeout(() => {
       setCopiedId((cur) => (cur === id ? null : cur));
     }, 1500);
-  };
+  }, []);
 
   useEffect(() => {
     const updateSelection = () => {
@@ -1493,7 +1557,7 @@ export function Chat({
     };
   }, [sessionId]);
 
-  const branchFromTurn = async (itemId: string, turnN: number) => {
+  const branchFromTurn = useCallback(async (itemId: string, turnN: number) => {
     if (branchingId !== null) return;
     setBranchingId(itemId);
     setError("");
@@ -1508,16 +1572,16 @@ export function Chat({
     } finally {
       setBranchingId(null);
     }
-  };
+  }, [branchingId, sessionId, onSessionMetaChanged, onSelectSession]);
 
-  const quoteMessage = (role: "user" | "assistant", rawText: string) => {
+  const quoteMessage = useCallback((role: "user" | "assistant", rawText: string) => {
     const clean = (role === "user" ? splitSentFiles(rawText).text : rawText).trim();
     if (!clean) return;
     setQuoted({ role, text: clean });
     setTimeout(() => textareaRef.current?.focus(), 0);
-  };
+  }, []);
 
-  const recallMessage = async (n: number, originalText: string) => {
+  const recallMessage = useCallback(async (n: number, originalText: string) => {
     if (recallingN !== null) return;
     setRecallingN(n);
     setError("");
@@ -1531,7 +1595,14 @@ export function Chat({
         what: "conversation",
       });
       if (res?.state) setState(res.state);
-      if (Array.isArray(res?.history)) setItems(mapHistory(res.history, sessionId, ticket));
+      if (Array.isArray(res?.history)) {
+        const mapped = mapHistory(res.history, sessionId, ticket);
+        setItems((prev) => {
+          const next = reconcileHistory(prev, mapped);
+          timelineIndexRef.current = { items: next, index: buildTimelineIndex(next) };
+          return next;
+        });
+      }
       const restored = splitSentFiles(originalText).text.trim();
       if (restored) {
         setDraft(restored);
@@ -1549,259 +1620,23 @@ export function Chat({
     } finally {
       setRecallingN(null);
     }
-  };
-
-  const renderUser = (it: Extract<Item, { kind: "user" }>) => {
-    const parsed = splitSentFiles(it.text);
-    const showText = parsed.text && !(it.imageCount && parsed.text === IMAGE_ONLY_TEXT);
-    return (
-      <div className="msg user" key={it.id}>
-        {it.queued ? <span className="tag">{t("Sent while the model worked")}</span> : null}
-        <div className="bubble user-bubble">
-          {it.pictures && it.pictures.length ? (
-            <div className="user-images">
-              {it.pictures.map((name, i) => {
-                const src = /^(blob|data):/.test(name) ? name : assetUrl(sessionId, name, ticket);
-                return (
-                  <button key={i} className="thumb-btn" onClick={() => setImagePreview(src)}>
-                    <img src={src} alt="attachment" loading="lazy" />
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-          {parsed.files.length ? (
-            <div className="sent-files">
-              {parsed.files.map((f, i) => (
-                <button
-                  key={i}
-                  className="sent-file"
-                  title={f.path || f.name}
-                  onClick={() => (f.path ? openFileFromChat(f.path) : undefined)}
-                >
-                  📄 <span className="file-name">{f.name}</span>
-                </button>
-              ))}
-            </div>
-          ) : null}
-          {showText ? (
-            <div className="user-text">
-              <Markdown text={parsed.text} onFile={openFileFromChat} />
-            </div>
-          ) : null}
-          {!parsed.files.length && !showText && it.imageCount && !(it.pictures && it.pictures.length) ? (
-            <div className="muted small">
-              {it.imageCount} {t("Images")}
-            </div>
-          ) : null}
-        </div>
-        <div className="msg-actions">
-          <button
-            className={`msg-icon-btn ${copiedId === it.id ? "copied" : ""}`}
-            title={copiedId === it.id ? t("Copied") : t("Copy")}
-            aria-label={t("Copy")}
-            onClick={() => copyWithFeedback(it.id, parsed.text || it.text)}
-          >
-            {copiedId === it.id ? <IconCheck /> : <IconCopy />}
-          </button>
-          {parsed.text ? (
-            <button
-              className="msg-icon-btn"
-              title={t("Quote")}
-              aria-label={t("Quote")}
-              onClick={() => quoteMessage("user", it.text)}
-            >
-              <IconQuote />
-            </button>
-          ) : null}
-          {it.n !== undefined ? (
-            <>
-              <button
-                className="msg-icon-btn"
-                title={t("Recall message and edit")}
-                aria-label={t("Recall")}
-                disabled={recallingN !== null}
-                onClick={() => setRecallConfirm({ n: it.n!, text: it.text })}
-              >
-                <IconRecall />
-              </button>
-              <button
-                className="msg-icon-btn"
-                title={t("Go back to before this message")}
-                aria-label={t("Go back to before this message")}
-                onClick={() => setRewindOpen(true)}
-              >
-                <IconRewind />
-              </button>
-            </>
-          ) : null}
-        </div>
-      </div>
-    );
-  };
-
-  const renderTool = (it: Extract<Item, { kind: "tool" }>) => {
-    const args = it.args ?? parseArgs(it.argsText);
-    if (it.name === "render_ui") {
-      const spec = args && typeof args === "object" ? args.spec : undefined;
-      const legacy = typeof args?.openui === "string" ? args.openui : "";
-      const title = typeof args?.title === "string" ? args.title : undefined;
-      if (spec !== undefined) {
-        return (
-          <div className="msg ui-msg" key={it.id} data-tool-call-id={it.callId}>
-            <JsonRenderCard spec={spec} title={title} onAction={onCardAction} />
-          </div>
-        );
-      }
-      if (legacy.trim()) {
-        return (
-          <div className="msg ui-msg" key={it.id} data-tool-call-id={it.callId}>
-            <LegacyOpenUICard source={legacy} title={title} />
-          </div>
-        );
-      }
-      if (!args && !it.done) {
-        return (
-          <div className="tool-pending" key={it.id}>
-            {t("Rendering UI card…")}
-          </div>
-        );
-      }
-      return (
-        <div className="card-fallback" key={it.id}>
-          <div className="card-fallback-title">{t("Invalid card arguments; showing raw arguments")}</div>
-          <pre>{it.argsText}</pre>
-        </div>
-      );
-    }
-    const cmd = args?.command || args?.path || args?.description || "";
-    const summary =
-      it.name === "bash"
-        ? `bash · ${String(cmd).split("\n")[0].slice(0, 120)}`
-        : `${it.name}${cmd ? " · " + String(cmd).slice(0, 100) : ""}`;
-    return (
-      <details className={`tool-details ${it.ok === false ? "failed" : ""}`} key={it.id} open={false}>
-        <summary>
-          <span className="tool-dot">{it.done ? (it.ok === false ? "✕" : "●") : "○"}</span> {summary}
-          {it.status ? <span className="muted small"> · {it.status}</span> : null}
-          {it.ok === false ? <StatBadge tone="danger" label={t("Failed tool")} /> : null}
-          {it.done && /interrupted|stopped|killed/i.test(String(it.status || ""))
-            ? <StatBadge tone="warn" label={t("Interrupted")} /> : null}
-        </summary>
-        {cmd && it.name === "bash" ? <pre className="tool-cmd">$ {String(args?.command || "")}</pre> : null}
-        {cmd && it.name !== "bash" ? <pre className="tool-cmd">{typeof cmd === "string" ? cmd : JSON.stringify(args)}</pre> : null}
-        {it.output ? (
-          <pre className="tool-output">{it.output}</pre>
-        ) : it.done ? (
-          <div className="muted small">({t("No output")})</div>
-        ) : (
-          <div className="muted small">{t("running…")}</div>
-        )}
-      </details>
-    );
-  };
-
-  const turnIndexFor = (idx: number): number | null => {
-    let seenUsers = 0;
-    let foundN: number | null = null;
-    for (let i = 0; i <= idx; i++) {
-      const x = items[i];
-      if (x.kind === "user") {
-        if (x.n !== undefined) foundN = x.n;
-        else foundN = seenUsers;
-        seenUsers += 1;
-      }
-    }
-    return foundN;
-  };
-
-  const renderItem = (it: Item, idx: number) => {
-    if (it.kind === "user") return renderUser(it);
-    if (it.kind === "assistant") {
-      const turnN = turnIndexFor(idx);
-      return (
-        <div className="msg assistant" key={it.id}>
-          <Markdown
-            text={it.text}
-            onFile={openFileFromChat}
-            resolveImage={(path) =>
-              /^\.?\/|^[\w.-]+\.[A-Za-z0-9]+$/.test(path) || path.includes("/")
-                ? `/api/sessions/${encodeURIComponent(sessionId)}/file?path=${encodeURIComponent(path)}&ticket=${encodeURIComponent(ticket)}`
-                : null
-            }
-          />
-          {it.streaming ? <span className="cursor" /> : null}
-          {it.cut ? <div className="muted small">{t("Stopped")}</div> : null}
-          {!it.streaming && it.text.trim() ? (
-            <div className="msg-actions assistant-actions">
-              <button
-                className={`msg-icon-btn ${copiedId === it.id ? "copied" : ""}`}
-                title={copiedId === it.id ? t("Copied") : t("Copy")}
-                aria-label={t("Copy")}
-                onClick={() => copyWithFeedback(it.id, it.text)}
-              >
-                {copiedId === it.id ? <IconCheck /> : <IconCopy />}
-              </button>
-              <button
-                className="msg-icon-btn"
-                title={t("Quote")}
-                aria-label={t("Quote")}
-                onClick={() => quoteMessage("assistant", it.text)}
-              >
-                <IconQuote />
-              </button>
-              {turnN !== null ? (
-                <button
-                  className="msg-icon-btn"
-                  title={t("Branch conversation from here")}
-                  aria-label={t("Branch conversation from here")}
-                  disabled={busy || branchingId !== null}
-                  onClick={() => void branchFromTurn(it.id, turnN)}
-                >
-                  <IconBranch />
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-      );
-    }
-    if (it.kind === "error") {
-      return (
-        <div className="msg error-box" key={it.id}>
-          {it.text}
-        </div>
-      );
-    }
-    if (it.kind === "notice") {
-      return (
-        <div className="notice-line" key={it.id}>
-          {it.text}
-        </div>
-      );
-    }
-    if (it.kind === "changes") {
-      return (
-        <ChangesRollup key={it.id} files={changeFilesOf([it])} onOpen={() => setChangesOpen(true)} />
-      );
-    }
-    if (it.kind === "shell") {
-      return (
-        <details className="tool-details shell" key={it.id} open>
-          <summary>
-            <span className="tool-dot">$</span> {it.command}
-            {it.rc !== undefined ? <span className="muted small"> · exit {it.rc}</span> : null}
-          </summary>
-          <pre className="tool-output">{it.output || t("No output")}</pre>
-        </details>
-      );
-    }
-    if (it.kind === "tool") return renderTool(it);
-    return null;
-  };
+  }, [recallingN, sessionId, onSessionMetaChanged]);
 
   const busy = running || Boolean(state?.busy);
-  const turns = groupTurns(items, turnFacts);
+  const stopping = Boolean(state?.stopping);
+  const runningSince = state?.since ? Number(state.since) * 1000 : null;
+  const turns = useMemo(() => groupTurns(items, turnFacts), [items, turnFacts]);
+  const summaries = useMemo(
+    () =>
+      turns.map((turn, index) =>
+        summarizeTurn(turn, {
+          busy,
+          isLast: index === turns.length - 1,
+          since: runningSince,
+        }),
+      ),
+    [turns, busy, runningSince],
+  );
   const efforts: string[] = Array.isArray(state?.efforts) && state.efforts.length ? state.efforts : ["low", "medium", "high"];
   const queue: any[] = Array.isArray(state?.queued_messages) ? state.queued_messages : [];
   const serviceLabel = state?.service || state?.account || "";
@@ -1823,6 +1658,22 @@ export function Chat({
     : micActive
       ? t("Stop dictation")
       : t("Dictate");
+
+  const onToggleTurn = useCallback((key: string) => {
+    setCollapsedTurns((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
+  const onJumpToLatest = useCallback(() => scrollToEnd(true), [scrollToEnd]);
+  const onRetry = useCallback(() => {
+    const last = [...itemsRef.current].reverse().find((x) => x.kind === "user");
+    if (last) void submitMessage(last.text, "steer", [], []);
+  }, [submitMessage]);
+  const onRecallConfirm = useCallback((n: number, text: string) => setRecallConfirm({ n, text }), []);
+  const onOpenChanges = useCallback(() => setChangesOpen(true), []);
+  const onOpenRewind = useCallback(() => setRewindOpen(true), []);
+  const onImagePreview = useCallback((src: string) => setImagePreview(src), []);
+  const onSuggestion = useCallback((text: string) => void submitMessage(text, "steer", [], []), [submitMessage]);
+  const onLoadOlder = useCallback(() => void loadOlder(), [loadOlder]);
+  const onStop = useCallback(() => void stop(), [stop]);
 
   return (
     <div className="chat-panel">
@@ -2040,92 +1891,50 @@ export function Chat({
           {error}
         </ErrorBanner>
       ) : null}
-      <div id="log" ref={logRef} className="messages" aria-live="polite">
-        {olderCursor ? (
-          <button className="ghost small load-older" disabled={loadingOlder} onClick={() => void loadOlder()}>
-            {loadingOlder ? t("Loading…") : t("Load earlier messages")}
-          </button>
-        ) : null}
-        {loading && !items.length ? <div className="empty-hint">{t("Loading conversation…")}</div> : null}
-        {!loading && !items.length ? (
-          <div className="empty-hint welcome-main-inner">
-            <h2>{t("What do you want to work on?")}</h2>
-            <p>{t("Your model. Your files. Room to get things done.")}</p>
-            <div className="suggestion-chips">
-              {[
-                lang === "zh"
-                  ? "用一张可操作的卡片展示一个待办清单，带按钮和表单"
-                  : "Show an interactive todo list card with buttons and a form",
-                lang === "zh"
-                  ? "帮我看看当前工作目录里有什么文件，用卡片展示"
-                  : "Look at the files in this working folder and show them in a card",
-                lang === "zh"
-                  ? "生成一个带图表的季度数据概览卡片"
-                  : "Generate a quarterly data overview card with a chart",
-              ].map((s) => (
-                <button key={s} className="chip" onClick={() => void submitMessage(s, "steer", [], [])}>
-                  {s}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : null}
-        {turns.map((turn, index) => {
-          const isLast = index === turns.length - 1;
-          const runningSince = state?.since ? Number(state.since) * 1000 : null;
-          const stats = summarizeTurn(turn, {
-            busy,
-            isLast,
-            since: runningSince,
-            now: Date.now(),
-          });
-          const collapsed = Boolean(collapsedTurns[turn.key]);
-          const showHeader = Boolean(turn.thinking || turn.body.length || (busy && isLast));
-          return (
-            <div className="turn-block" key={turn.key}>
-              {turn.user ? renderUser(turn.user) : null}
-              {showHeader ? (
-                <TurnStatusHeader
-                  stats={stats}
-                  expanded={!collapsed}
-                  onToggle={() =>
-                    setCollapsedTurns((prev) => ({ ...prev, [turn.key]: !prev[turn.key] }))
-                  }
-                  runningSince={isLast ? runningSince : null}
-                  stopping={Boolean(state?.stopping)}
-                />
-              ) : null}
-              {!collapsed ? (
-                <>
-                  {turn.thinking ? (
-                    <ThinkingBlock
-                      thinking={turn.thinking}
-                      active={busy && isLast}
-                      showThinking={showThinking}
-                    />
-                  ) : null}
-                  {turn.body.map((it) => renderItem(it, items.indexOf(it)))}
-                </>
-              ) : null}
-            </div>
-          );
-        })}
-        {busy && (!turns.length || !items.some((it) => (it.kind === "assistant" || it.kind === "tool") && "streaming" in it && it.streaming)) ? (
-          <div className="working-line">
-            <span className="spinner" /> {state?.stopping ? t("Stopping…") : t("Working")}
-          </div>
-        ) : null}
-        {state?.retry ? (
-          <div className="notice-line warn">
-            {t("Retrying…")} {state.retry.reason || ""}
-            <button className="mini-btn" onClick={() => void stop()}>
-              {t("Stop")}
-            </button>
-          </div>
-        ) : null}
-        {state?.transport_notice ? <div className="notice-line">{String(state.transport_notice.message || t("Reconnecting"))}</div> : null}
-        <div ref={bottomRef} />
-      </div>
+      <Transcript
+        items={items}
+        turns={turns}
+        summaries={summaries}
+        collapsedTurns={collapsedTurns}
+        disclosures={disclosures}
+        busy={busy}
+        stopping={stopping}
+        showThinking={showThinking}
+        olderCursor={olderCursor}
+        loadingOlder={loadingOlder}
+        loading={loading}
+        atBottom={atBottom}
+        sessionId={sessionId}
+        ticket={ticket}
+        copiedId={copiedId}
+        recallingN={recallingN}
+        branchingId={branchingId}
+        runningSince={runningSince}
+        retryNotice={state?.retry}
+        transportNotice={state?.transport_notice}
+        reconnecting={reconnecting}
+        logRef={logRef}
+        contentRef={contentRef}
+        onScroll={onLogScroll}
+        onWheel={onLogGesture}
+        onTouchStart={onLogGesture}
+        onLoadOlder={onLoadOlder}
+        onJumpToLatest={onJumpToLatest}
+        onToggleTurn={onToggleTurn}
+        onToggleDisclosure={toggleDisclosure}
+        onRetry={onRetry}
+        onCopy={copyWithFeedback}
+        onQuote={quoteMessage}
+        onRecallConfirm={onRecallConfirm}
+        onBranch={branchFromTurn}
+        onOpenFile={openFileFromChat}
+        onImagePreview={onImagePreview}
+        onOpenChanges={onOpenChanges}
+        onOpenRewind={onOpenRewind}
+        onSuggestion={onSuggestion}
+        onStop={onStop}
+        onCardAction={onCardAction}
+      />
 
       <div className="composer-wrap">
         {queue.length ? (

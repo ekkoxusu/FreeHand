@@ -305,6 +305,88 @@ export function mapHistory(history: any[], _sessionId: string, _ticket: string, 
   return items;
 }
 
+function itemSignature(it: Item): string {
+  switch (it.kind) {
+    case "user": return `user:${it.text}|${it.pictures?.length || 0}`;
+    case "assistant": return `assistant:${it.text}`;
+    case "reasoning": return `reasoning:${it.text}`;
+    case "tool": return `tool:${it.callId}|${it.name}|${it.argsText}`;
+    case "error": return `error:${it.text}`;
+    case "notice": return `notice:${it.text}`;
+    case "changes": return `changes:${it.files.length}|${it.commit || ""}`;
+    case "shell": return `shell:${it.command}|${it.output}`;
+  }
+}
+
+function itemsCompatible(prev: Item, next: Item): boolean {
+  if (prev.kind !== next.kind) return false;
+  // An optimistic user item (`u-…`) is the same DOM identity as its confirmed history counterpart.
+  if (prev.kind === "user" && next.kind === "user") {
+    return prev.text === next.text &&
+      (prev.pictures?.length || 0) === (next.pictures?.length || 0) &&
+      (prev.id.startsWith("u-") || next.id.startsWith("u-") || prev.id === next.id);
+  }
+  if (prev.kind === "tool" && next.kind === "tool") {
+    return prev.callId === next.callId || itemSignature(prev) === itemSignature(next);
+  }
+  if (prev.kind === "assistant" && next.kind === "assistant") {
+    return prev.text === next.text || prev.text.startsWith(next.text) || next.text.startsWith(prev.text);
+  }
+  if (prev.kind === "reasoning" && next.kind === "reasoning") {
+    return prev.text === next.text || prev.text.startsWith(next.text) || next.text.startsWith(prev.text);
+  }
+  return itemSignature(prev) === itemSignature(next);
+}
+
+/**
+ * Reconciles a fresh history page against the currently displayed items, keeping stable ids and
+ * unchanged object identities so a stream-end or reconnect reload never rebuilds the DOM tree.
+ * Optimistic `u-…` user items transfer their id to the confirmed item (no duplicate user entries).
+ */
+export function reconcileHistory(prev: Item[], incoming: Item[]): Item[] {
+  if (!prev.length) return incoming;
+  const used = new Set<number>();
+  const byId = new Map<string, number>();
+  prev.forEach((it, i) => byId.set(`${it.kind}:${it.id}`, i));
+  let cursor = 0;
+  const result: Item[] = [];
+  for (const next of incoming) {
+    let match = -1;
+    const exact = byId.get(`${next.kind}:${next.id}`);
+    if (exact !== undefined && !used.has(exact) && itemsCompatible(prev[exact], next)) {
+      match = exact;
+    }
+    if (match < 0) {
+      for (let i = cursor; i < Math.min(prev.length, cursor + 16); i++) {
+        if (!used.has(i) && itemsCompatible(prev[i], next)) {
+          match = i;
+          break;
+        }
+      }
+    }
+    if (match >= 0) {
+      used.add(match);
+      cursor = match + 1;
+      const old = prev[match];
+      const prevWasStreaming = "streaming" in old && Boolean((old as any).streaming);
+      const nextStillStreaming = "streaming" in next && Boolean((next as any).streaming);
+      if (old.id === next.id &&
+          (old as any).text === (next as any).text &&
+          (old as any).output === (next as any).output &&
+          (old as any).ok === (next as any).ok &&
+          (old as any).done === (next as any).done &&
+          prevWasStreaming === nextStillStreaming) {
+        result.push(old);
+      } else {
+        result.push({ ...next, id: old.id });
+      }
+    } else {
+      result.push(next);
+    }
+  }
+  return result;
+}
+
 export function formatDuration(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
   if (s >= 3600) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
@@ -477,29 +559,112 @@ export function summarizeTurn(
 
 // ---- Shared pure streaming reducers (used by both Session SSE and AG-UI SSE) ----
 
-export function appendAssistantDelta(items: Item[], id: string, delta: string): Item[] {
-  if (!items.some((x) => x.id === id && x.kind === "assistant")) {
+export interface TimelineIndex {
+  byId: Map<string, number>;
+  byCallId: Map<string, number>;
+}
+
+/** Single-pass index so streaming patches revise one slot instead of scanning/copying the whole list per delta. */
+export function buildTimelineIndex(items: Item[]): TimelineIndex {
+  const byId = new Map<string, number>();
+  const byCallId = new Map<string, number>();
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    byId.set(`${it.kind}:${it.id}`, i);
+    if (it.kind === "tool" && it.callId) byCallId.set(it.callId, i);
+  }
+  return { byId, byCallId };
+}
+
+function patchAt(items: Item[], index: number, patch: (it: Item) => Item): Item[] {
+  const next = items.slice();
+  next[index] = patch(next[index]);
+  return next;
+}
+
+function indexOfKindId(items: Item[], index: TimelineIndex | undefined, kind: Item["kind"], id: string): number | undefined {
+  const key = `${kind}:${id}`;
+  const cached = index?.byId.get(key);
+  if (cached !== undefined && items[cached]?.id === id && items[cached]?.kind === kind) return cached;
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].kind === kind && items[i].id === id) return i;
+  }
+  return undefined;
+}
+
+export interface CoalescedTextDelta {
+  kind: "text" | "reasoning";
+  id: string;
+  delta: string;
+}
+
+/** Applies a whole coalesced frame in one shallow copy, keeping untouched item identities stable. */
+export function applyDeltaBatch(
+  items: Item[],
+  deltas: CoalescedTextDelta[],
+  index?: TimelineIndex,
+): { items: Item[]; index: TimelineIndex } {
+  if (!deltas.length) return { items, index: index ?? buildTimelineIndex(items) };
+  const idx = index ? { byId: new Map(index.byId), byCallId: new Map(index.byCallId) } : buildTimelineIndex(items);
+  const next = items.slice();
+  for (const d of deltas) {
+    if (!d.delta) continue;
+    const kind: Item["kind"] = d.kind === "text" ? "assistant" : "reasoning";
+    const key = `${kind}:${d.id}`;
+    const at = idx.byId.get(key);
+    if (at === undefined) {
+      const item: Item = kind === "assistant"
+        ? { kind: "assistant", id: d.id, text: d.delta, streaming: true }
+        : { kind: "reasoning", id: d.id, text: d.delta, streaming: true, at: Date.now() / 1000 };
+      idx.byId.set(key, next.length);
+      next.push(item);
+    } else {
+      const cur = next[at];
+      if (cur.kind === kind) next[at] = { ...cur, text: cur.text + d.delta };
+    }
+  }
+  return { items: next, index: idx };
+}
+
+export function appendAssistantDelta(items: Item[], id: string, delta: string, index?: TimelineIndex): Item[] {
+  const at = indexOfKindId(items, index, "assistant", id);
+  if (at === undefined) {
     return [...items, { kind: "assistant", id, text: delta, streaming: true }];
   }
-  return items.map((x) => (x.id === id && x.kind === "assistant" ? { ...x, text: x.text + delta } : x));
+  return patchAt(items, at, (x) => (x.kind === "assistant" ? { ...x, text: x.text + delta } : x));
 }
 
-export function closeAssistantStream(items: Item[], id: string): Item[] {
-  return items.map((x) => (x.id === id && x.kind === "assistant" ? { ...x, streaming: false } : x));
+export function closeAssistantStream(items: Item[], id: string, index?: TimelineIndex): Item[] {
+  const at = indexOfKindId(items, index, "assistant", id);
+  return at === undefined ? items : patchAt(items, at, (x) =>
+    x.kind === "assistant" ? { ...x, streaming: false } : x);
 }
 
-export function appendReasoningDelta(items: Item[], id: string, delta: string): Item[] {
-  if (!items.some((x) => x.id === id && x.kind === "reasoning")) {
+export function appendReasoningDelta(items: Item[], id: string, delta: string, index?: TimelineIndex): Item[] {
+  const at = indexOfKindId(items, index, "reasoning", id);
+  if (at === undefined) {
     return [...items, { kind: "reasoning", id, text: delta, streaming: true, at: Date.now() / 1000 }];
   }
-  return items.map((x) => (x.id === id && x.kind === "reasoning" ? { ...x, text: x.text + delta } : x));
+  return patchAt(items, at, (x) => (x.kind === "reasoning" ? { ...x, text: x.text + delta } : x));
 }
 
-export function closeReasoningStream(items: Item[], id?: string | null): Item[] {
+export function closeReasoningStream(items: Item[], id?: string | null, index?: TimelineIndex): Item[] {
   const endedAt = Date.now() / 1000;
-  return items.map((x) =>
-    x.kind === "reasoning" && (!id || x.id === id) ? { ...x, streaming: false, endedAt } : x,
-  );
+  if (id) {
+    const at = indexOfKindId(items, index, "reasoning", id);
+    return at === undefined ? items : patchAt(items, at, (x) =>
+      x.kind === "reasoning" ? { ...x, streaming: false, endedAt } : x);
+  }
+  let hit = false;
+  const next = items.slice();
+  for (let i = 0; i < next.length; i++) {
+    const x = next[i];
+    if (x.kind === "reasoning" && x.streaming) {
+      next[i] = { ...x, streaming: false, endedAt };
+      hit = true;
+    }
+  }
+  return hit ? next : items;
 }
 
 export function startToolItem(
@@ -520,9 +685,21 @@ export function startToolItem(
   ];
 }
 
-export function appendToolArgs(items: Item[], callId: string, delta: string): Item[] {
-  return items.map((x) => {
-    if (x.kind !== "tool" || x.callId !== callId) return x;
+function indexOfCallId(items: Item[], callId: string, index?: TimelineIndex): number | undefined {
+  const cached = index?.byCallId.get(callId);
+  if (cached !== undefined && items[cached]?.kind === "tool" && items[cached]?.callId === callId) return cached;
+  for (let i = 0; i < items.length; i++) {
+    const x = items[i];
+    if (x.kind === "tool" && x.callId === callId) return i;
+  }
+  return undefined;
+}
+
+export function appendToolArgs(items: Item[], callId: string, delta: string, index?: TimelineIndex): Item[] {
+  const at = indexOfCallId(items, callId, index);
+  if (at === undefined) return items;
+  return patchAt(items, at, (x) => {
+    if (x.kind !== "tool") return x;
     const argsText = x.argsText + delta;
     return { ...x, argsText, args: parseArgs(argsText) };
   });
@@ -532,6 +709,7 @@ export function finishToolByCallId(
   items: Item[],
   callId: string,
   result?: string | { output?: string; ok?: boolean; status?: string; interrupted?: boolean },
+  index?: TimelineIndex,
 ): Item[] {
   const patch = typeof result === "string"
     ? { output: result }
@@ -542,9 +720,9 @@ export function finishToolByCallId(
           ...(result.status !== undefined ? { status: result.status } : {}),
         }
       : {};
-  return items.map((x) =>
-    x.kind === "tool" && x.callId === callId ? { ...x, ...patch, done: true } : x,
-  );
+  const at = indexOfCallId(items, callId, index);
+  return at === undefined ? items : patchAt(items, at, (x) =>
+    x.kind === "tool" && x.callId === callId ? { ...x, ...patch, done: true } : x);
 }
 
 export function finishLatestToolByName(

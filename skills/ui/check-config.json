@@ -67,6 +67,10 @@
       "count": 1,
       "reason": "共享 Modal 自身的 .icon-btn 关闭按钮"
     },
+    "frontend/src/components/Transcript.tsx": {
+      "count": 16,
+      "reason": "从 Chat.tsx 迁移的消息行既有共享 .msg-icon-btn/.reasoning-toggle/.tool-details-toggle/.jump-latest CSS 原语按钮，另加 2 个折叠与回底控件"
+    },
     "frontend/src/components/Settings.tsx": {
       "count": 66,
       "reason": "存量设置页使用共享 CSS 按钮/输入原语"
