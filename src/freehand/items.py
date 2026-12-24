@@ -8,9 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
-import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -18,12 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from freehand import bots
-from freehand.runtime import auth
-
-try:
-    import fcntl
-except ImportError:  # Windows: the in-process lock still serializes callers in this process
-    fcntl = None
+from freehand.runtime import auth, store
 
 log = logging.getLogger(__name__)
 
@@ -35,9 +28,6 @@ ID_RE = re.compile(r"^it-[a-z0-9]{6}$")
 OWNER = "owner"
 UNSET = object()
 
-_LOCKS: dict[str, threading.RLock] = {}
-_LOCKS_GUARD = threading.Lock()
-
 
 class ItemError(ValueError):
     def __init__(self, message: str, status: int = 400) -> None:
@@ -47,40 +37,6 @@ class ItemError(ValueError):
 
 def items_dir() -> Path:
     return auth.home() / "items"
-
-
-def _lock_for(path: Path) -> threading.RLock:
-    key = str(path.resolve())
-    with _LOCKS_GUARD:
-        lock = _LOCKS.get(key)
-        if lock is None:
-            lock = _LOCKS[key] = threading.RLock()
-        return lock
-
-
-def _ensure_dir(folder: Path) -> None:
-    folder.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(folder, 0o700)
-    except OSError:
-        pass
-
-
-def _atomic_write(path: Path, data: dict[str, Any]) -> None:
-    _ensure_dir(path.parent)
-    payload = (json.dumps(data, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(payload)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    finally:
-        try:
-            tmp.unlink()
-        except FileNotFoundError:
-            pass
 
 
 def _text(value: Any, field: str, *, required: bool = False, limit: int = 4000) -> str:
@@ -174,7 +130,6 @@ class ItemsService:
         self.dir = (Path(home) if home else auth.home()) / "items"
         self.notify = notify
         self.clock = clock or time.time
-        self.lock = _lock_for(self.dir)
 
     # ---- storage ------------------------------------------------------------------------------------------------ #
     def _now(self) -> float:
@@ -182,21 +137,9 @@ class ItemsService:
 
     @contextmanager
     def _locked(self) -> Iterator[None]:
-        _ensure_dir(self.dir)
-        fd: int | None = None
-        with self.lock:
-            try:
-                if fcntl is not None:
-                    fd = os.open(self.dir / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
-                    fcntl.flock(fd, fcntl.LOCK_EX)
-                yield
-            finally:
-                if fd is not None:
-                    try:
-                        fcntl.flock(fd, fcntl.LOCK_UN)
-                    except OSError:
-                        pass
-                    os.close(fd)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        with store.locked(self.dir):
+            yield
 
     def _path(self, item_id: Any) -> Path:
         if not isinstance(item_id, str) or not ID_RE.fullmatch(item_id):
@@ -222,7 +165,7 @@ class ItemsService:
         return data
 
     def _save(self, item: dict[str, Any]) -> None:
-        _atomic_write(self.dir / f"{item['id']}.json", item)
+        store.write_json(self.dir / f"{item['id']}.json", item)
 
     def _all(self) -> list[dict[str, Any]]:
         if not self.dir.is_dir():
@@ -357,7 +300,6 @@ class ItemsService:
         clean_worker = _optional_text(worker, "worker", 200)
         now = self._now()
         with self._locked():
-            _ensure_dir(self.dir)
             for _ in range(32):
                 item_id = "it-" + uuid.uuid4().hex[:6]
                 if not (self.dir / f"{item_id}.json").exists():

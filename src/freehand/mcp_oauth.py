@@ -8,29 +8,21 @@ Standard library only.
 """
 from __future__ import annotations
 
-import contextlib
 import json
 import os
-import tempfile
-import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from freehand import __version__
-from freehand.runtime import auth
+from freehand.runtime import auth, store
 
 EXPIRY_SKEW_MS = 60_000
 TIMEOUT_S = 30.0
 _LOGIN_HINT = "log in again with scripts/mcp-oauth-login.py"
-
-try:
-    import fcntl
-except ImportError:  # Windows: in-process lock only
-    fcntl = None  # type: ignore[assignment]
 
 
 class OAuthError(Exception):
@@ -45,8 +37,6 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
-_LOCKS: dict[str, threading.Lock] = {}
-_LOCKS_GUARD = threading.Lock()
 
 
 def token_path(value: str) -> Path:
@@ -55,49 +45,13 @@ def token_path(value: str) -> Path:
     return path if path.is_absolute() else auth.home() / path
 
 
-def _thread_lock(path: Path) -> threading.Lock:
-    with _LOCKS_GUARD:
-        return _LOCKS.setdefault(str(path), threading.Lock())
-
-
-def _ensure_private_dir(directory: Path) -> None:
-    missing: list[Path] = []
-    current = directory
-    while not current.exists():
-        missing.append(current)
-        if current.parent == current:
-            break
-        current = current.parent
-    for folder in reversed(missing):
-        folder.mkdir(mode=0o700)
-        os.chmod(folder, 0o700)
-
-
-@contextlib.contextmanager
-def _locked(path: Path) -> Iterator[None]:
-    _ensure_private_dir(path.parent)
-    with _thread_lock(path):
-        fd = os.open(path.with_name(path.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            if fcntl is not None:
-                fcntl.flock(fd, fcntl.LOCK_EX)
-            yield
-        finally:
-            if fcntl is not None:
-                with contextlib.suppress(OSError):
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-            os.close(fd)
-
-
 def _load(path: Path) -> dict[str, Any]:
     try:
-        raw = path.read_text(encoding="utf-8")
+        record = store.read_json(path)
     except FileNotFoundError:
         raise OAuthError(f"the OAuth token file {path} does not exist; {_LOGIN_HINT}") from None
     except OSError as exc:
         raise OAuthError(f"could not read the OAuth token file {path} ({exc.strerror or exc})") from None
-    try:
-        record = json.loads(raw)
     except ValueError:
         raise OAuthError(f"the OAuth token file {path} is not valid JSON; {_LOGIN_HINT}") from None
     if not isinstance(record, dict) or not isinstance(record.get("tokens"), dict):
@@ -142,7 +96,7 @@ def access_token(path: Path, *, rejected: str | None = None) -> str:
         return token
     if rejected is not None and token != rejected and not _expired(record):
         return token
-    with _locked(path):
+    with store.locked(path):
         record = _load(path)
         token = _access(record, path)
         if rejected is None and not _expired(record):
@@ -171,22 +125,7 @@ def _http_error_detail(exc: urllib.error.HTTPError) -> str:
 
 
 def _save(path: Path, record: dict[str, Any]) -> None:
-    _ensure_private_dir(path.parent)
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            fd = -1
-            json.dump(record, f, ensure_ascii=False, indent=1)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-        os.chmod(path, 0o600)
-    except BaseException:
-        if fd >= 0:
-            os.close(fd)
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    store.write_json(path, record)
 
 
 def _refresh(path: Path, record: dict[str, Any]) -> str:

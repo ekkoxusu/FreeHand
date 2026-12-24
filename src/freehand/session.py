@@ -22,7 +22,7 @@ except ImportError:
     fcntl = None  # type: ignore[assignment]
 
 from freehand import bots, modelmetadata, safepath
-from freehand.runtime import auth, imagefiles, providers
+from freehand.runtime import auth, imagefiles, providers, store
 from freehand.runtime.agent import DEFAULT_CONFIG, base_model
 
 PROMPT = Path(__file__).resolve().parent / "prompt.md"
@@ -240,23 +240,12 @@ def gateway_route(model: str, gw: dict[str, Any]) -> dict[str, Any]:
 @contextlib.contextmanager
 def _settings_lock() -> Iterator[None]:
     """Serialize config.json / models.json read-modify-write across concurrent CLI and Web processes."""
-    home = auth.home()
-    home.mkdir(parents=True, exist_ok=True)
-    with open(home / "config.lock", "a+") as f:
-        if fcntl:
-            fcntl.flock(f, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            if fcntl:
-                fcntl.flock(f, fcntl.LOCK_UN)
+    with store.locked(settings_path()):
+        yield
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    store.write_json(path, data)
 
 
 def write_settings(data: dict[str, Any]) -> None:

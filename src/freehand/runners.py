@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
-import os
 import secrets
 import threading
 import time
@@ -11,7 +9,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from freehand.runtime import auth
+from freehand.runtime import auth, store
 
 ONLINE_TTL_S = 60.0
 MAX_JOBS = 100
@@ -29,13 +27,6 @@ class RunnerError(ValueError):
 
 def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
-
-
-def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
 
 
 def downloads_dir() -> Path:
@@ -67,19 +58,14 @@ class RunnerManager:
         return auth.home() / "runners.json"
 
     def _load_locked(self) -> dict[str, dict[str, Any]]:
-        path = self._store_path()
-        if not path.is_file():
-            return {}
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                return raw
-        except Exception:  # noqa: BLE001
-            pass
-        return {}
+            raw = store.read_json(self._store_path(), default={})
+        except (OSError, ValueError):
+            return {}
+        return raw if isinstance(raw, dict) else {}
 
     def _save_locked(self, data: dict[str, dict[str, Any]]) -> None:
-        _atomic_write(self._store_path(), json.dumps(data, indent=1, ensure_ascii=False) + "\n")
+        store.write_json(self._store_path(), data)
 
     def _cond_locked(self, rid: str) -> threading.Condition:
         c = self._conds.get(rid)
@@ -127,22 +113,24 @@ class RunnerManager:
             "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         }
         with self._lock:
-            data = self._load_locked()
-            data[rid] = rec
-            self._save_locked(data)
+            with store.locked(self._store_path()):
+                data = self._load_locked()
+                data[rid] = rec
+                self._save_locked(data)
             pub = self._public_runner(rid, rec)
         return {"runner": pub, "token": token}
 
     def revoke_runner(self, rid: str) -> dict[str, Any]:
         with self._lock:
-            data = self._load_locked()
-            rec = data.get(rid)
-            if not rec:
-                err = RunnerError(f"Unknown runner {rid!r}.")
-                err.status = 404
-                raise err
-            rec["revoked"] = True
-            self._save_locked(data)
+            with store.locked(self._store_path()):
+                data = self._load_locked()
+                rec = data.get(rid)
+                if not rec:
+                    err = RunnerError(f"Unknown runner {rid!r}.")
+                    err.status = 404
+                    raise err
+                rec["revoked"] = True
+                self._save_locked(data)
             cond = self._conds.get(rid)
             if cond is not None:
                 cond.notify_all()
@@ -150,13 +138,14 @@ class RunnerManager:
 
     def delete_runner(self, rid: str) -> None:
         with self._lock:
-            data = self._load_locked()
-            if rid not in data:
-                err = RunnerError(f"Unknown runner {rid!r}.")
-                err.status = 404
-                raise err
-            data.pop(rid, None)
-            self._save_locked(data)
+            with store.locked(self._store_path()):
+                data = self._load_locked()
+                if rid not in data:
+                    err = RunnerError(f"Unknown runner {rid!r}.")
+                    err.status = 404
+                    raise err
+                data.pop(rid, None)
+                self._save_locked(data)
             self._runtime.pop(rid, None)
             self._pending_jobs.pop(rid, None)
             self._pending_cancels.pop(rid, None)
@@ -181,20 +170,21 @@ class RunnerManager:
     def poll(self, rid: str, capabilities: dict[str, Any] | None = None, wait_s: float = 25.0) -> dict[str, Any]:
         deadline = time.time() + max(0.0, min(wait_s, 30.0))
         with self._lock:
-            data = self._load_locked()
-            rec = data.get(rid)
-            if not rec or rec.get("revoked"):
-                err = RunnerError("Runner token revoked.")
-                err.status = 401
-                raise err
-            now = time.time()
-            rt = self._runtime.setdefault(rid, {})
-            rt["last_seen"] = now
-            if isinstance(capabilities, dict) and capabilities:
-                rt["capabilities"] = capabilities
-                rec["capabilities"] = capabilities
-                rec["last_seen"] = now
-                self._save_locked(data)
+            with store.locked(self._store_path()):
+                data = self._load_locked()
+                rec = data.get(rid)
+                if not rec or rec.get("revoked"):
+                    err = RunnerError("Runner token revoked.")
+                    err.status = 401
+                    raise err
+                now = time.time()
+                rt = self._runtime.setdefault(rid, {})
+                rt["last_seen"] = now
+                if isinstance(capabilities, dict) and capabilities:
+                    rt["capabilities"] = capabilities
+                    rec["capabilities"] = capabilities
+                    rec["last_seen"] = now
+                    self._save_locked(data)
             cond = self._cond_locked(rid)
             while True:
                 data = self._load_locked()
@@ -281,11 +271,12 @@ class RunnerManager:
             rt["last_seen"] = time.time()
             if isinstance(capabilities, dict) and capabilities:
                 rt["capabilities"] = capabilities
-                data = self._load_locked()
-                if rid in data:
-                    data[rid]["capabilities"] = capabilities
-                    data[rid]["last_seen"] = rt["last_seen"]
-                    self._save_locked(data)
+                with store.locked(self._store_path()):
+                    data = self._load_locked()
+                    if rid in data:
+                        data[rid]["capabilities"] = capabilities
+                        data[rid]["last_seen"] = rt["last_seen"]
+                        self._save_locked(data)
 
     def cancel_job(self, job_id: str) -> dict[str, Any]:
         with self._lock:

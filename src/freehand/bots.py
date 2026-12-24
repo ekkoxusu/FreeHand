@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from freehand.runtime import auth
+from freehand.runtime import auth, store
 from freehand.runtime.imagefiles import image_mime
 
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
@@ -115,17 +115,6 @@ def valid_id(bot_id: Any) -> bool:
     return isinstance(bot_id, str) and bool(ID_PATTERN.fullmatch(bot_id))
 
 
-def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
-
-
-def _write_json(path: Path, data: dict[str, Any]) -> None:
-    _atomic_write(path, json.dumps(data, indent=1, ensure_ascii=False) + "\n")
-
-
 def _global_mcp_names() -> list[str]:
     from freehand import session
     try:
@@ -154,7 +143,7 @@ def _init_bot(bot_id: str, data: dict[str, Any], soul: str | None) -> dict[str, 
     d = bot_dir(bot_id)
     for sub in BOT_SUBDIRS:
         (d / sub).mkdir(parents=True, exist_ok=True)
-    _write_json(d / "bot.json", data)
+    store.write_json(d / "bot.json", data)
     (d / "SOUL.md").write_text("" if soul is None else str(soul), encoding="utf-8")
     if not (d / "MEMORY.md").exists():
         (d / "MEMORY.md").write_text("", encoding="utf-8")
@@ -310,7 +299,7 @@ def reorder_bots(ids: list[str]) -> list[dict[str, Any]]:
         data = _read(bid) or {}
         if data.get("order") != idx:
             data["order"] = idx
-            _write_json(bot_dir(bid) / "bot.json", data)
+            store.write_json(bot_dir(bid) / "bot.json", data)
     return list_bots()
 
 
@@ -375,7 +364,7 @@ def update_bot(bot_id: str, fields: dict[str, Any]) -> dict[str, Any]:
     if "mcp_servers" in fields:
         names = fields["mcp_servers"] if isinstance(fields["mcp_servers"], list) else []
         data["mcp_servers"] = [str(n) for n in names if isinstance(n, str) and n]
-    _write_json(bot_dir(bot_id) / "bot.json", data)
+    store.write_json(bot_dir(bot_id) / "bot.json", data)
     return _bot_info(bot_id, data)
 
 
@@ -393,7 +382,7 @@ def set_primary_session(bot_id: str, session_id: str | None) -> dict[str, Any]:
         data["primary_session_id"] = str(session_id)
     else:
         data.pop("primary_session_id", None)
-    _write_json(bot_dir(bot_id) / "bot.json", data)
+    store.write_json(bot_dir(bot_id) / "bot.json", data)
     return _bot_info(bot_id, data)
 
 
@@ -439,7 +428,7 @@ def soul_text(bot_id: str) -> str:
 
 def write_soul(bot_id: str, text: str) -> None:
     get_bot(bot_id)
-    _atomic_write(soul_path(bot_id), str(text))
+    store.write_text(soul_path(bot_id), str(text))
 
 
 def memory_block(bot_id: str, max_chars: int = 40000) -> str:
@@ -493,7 +482,7 @@ def memory_write(bot_id: str, file: str, content: str, mode: str = "append") -> 
         new = old + ("" if not old or old.endswith("\n") else "\n") + str(content)
     else:
         new = str(content)
-    _atomic_write(path, new)
+    store.write_text(path, new)
     rel = "MEMORY.md" if path == bot_dir(bot_id) / "MEMORY.md" else f"memory/{path.name}"
     return {"file": rel, "chars": len(new), "mode": mode}
 

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import threading
 import time
@@ -13,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from freehand import bots, session
+from freehand.runtime import store
 
 try:
     from zoneinfo import ZoneInfo
@@ -157,19 +157,13 @@ def _path(bot_id: str, name: str) -> Path:
     return schedules_dir(bot_id) / f"{name}.json"
 
 
-def _atomic_write(path: Path, data: dict[str, Any]) -> None:
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
-
-
 def add_schedule(bot_id: str, name: str, *, cron: str | None = None, at: str | None = None,
                  prompt: str | None = None, command: str | None = None,
                  enabled: bool = True) -> dict[str, Any]:
     bots.get_bot(bot_id)
     data = {k: v for k, v in (("cron", cron), ("at", at), ("prompt", prompt), ("command", command)) if v}
     sched = normalize({"name": name, "enabled": enabled, **data})
-    _atomic_write(_path(bot_id, name), sched)
+    store.write_json(_path(bot_id, name), sched)
     return sched
 
 
@@ -217,7 +211,7 @@ def toggle_schedule(bot_id: str, name: str, enabled: bool) -> dict[str, Any]:
         raise ScheduleError("enabled must be true or false.")
     sched = get_schedule(bot_id, name)
     sched["enabled"] = enabled
-    _atomic_write(_path(bot_id, name), sched)
+    store.write_json(_path(bot_id, name), sched)
     return sched
 
 
@@ -227,7 +221,7 @@ def _mark_fired(bot_id: str, name: str, when: float) -> None:
     except ScheduleError:
         return
     sched["fired_at"] = _shanghai(when).isoformat()
-    _atomic_write(_path(bot_id, name), sched)
+    store.write_json(_path(bot_id, name), sched)
 
 
 def record_run(bot_id: str, record: dict[str, Any]) -> None:

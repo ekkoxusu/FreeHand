@@ -6,7 +6,6 @@ participating bot. Every bot has a serial FIFO auto-run queue; a global semaphor
 from __future__ import annotations
 
 import json
-import os
 import re
 import threading
 import time
@@ -16,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from freehand import bots, session
-from freehand.runtime import auth
+from freehand.runtime import auth, store
 
 THREAD_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 RATE_WINDOW_S = 60.0
@@ -34,13 +33,6 @@ def messages_dir() -> Path:
 
 def _no_runner(bot_id: str, session_id: str, text: str) -> str:
     raise RuntimeError("no agent runner is configured for bot auto-runs")
-
-
-def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
 
 
 class A2AService:
@@ -86,8 +78,7 @@ class A2AService:
         return data if isinstance(data, dict) and isinstance(data.get("messages"), list) else None
 
     def _save_thread(self, thread: dict[str, Any]) -> None:
-        _atomic_write(self._thread_path(thread["thread_id"]),
-                      json.dumps(thread, indent=1, ensure_ascii=False) + "\n")
+        store.write_json(self._thread_path(thread["thread_id"]), thread)
 
     def _all_threads(self) -> list[dict[str, Any]]:
         found = []

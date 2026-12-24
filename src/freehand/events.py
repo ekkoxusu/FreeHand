@@ -14,12 +14,11 @@ import re
 import sys
 import threading
 import time
-import uuid
 from pathlib import Path
 from typing import Any, Callable
 
 from freehand import bots, schedules
-from freehand.runtime import auth
+from freehand.runtime import auth, store
 
 SOURCE_NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
 MAX_BODY = 64 * 1024
@@ -72,23 +71,6 @@ def audit_path() -> Path:
     return events_dir() / "audit.jsonl"
 
 
-def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
-    _ensure_dir()
-    payload = (json.dumps(data, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(payload)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    finally:
-        try:
-            tmp.unlink()
-        except FileNotFoundError:
-            pass
-
-
 def write_source(name: str, data: dict[str, Any]) -> Path:
     """Write one source file atomically (0600); the config is validated when a request loads it."""
     if not isinstance(name, str) or not SOURCE_NAME.fullmatch(name):
@@ -97,7 +79,7 @@ def write_source(name: str, data: dict[str, Any]) -> Path:
     if not isinstance(data, dict):
         raise EventError(400, "Event source config must be a JSON object.", "config")
     path = _source_path(name)
-    _atomic_write_json(path, data)
+    store.write_json(path, data)
     return path
 
 
@@ -105,13 +87,9 @@ def _read_json(path: Path) -> Any:
     # A config may be edited in place; retry once so a concurrent partial write is not mistaken for bad JSON.
     for attempt in range(2):
         try:
-            text = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return None
+            return store.read_json(path, default=None)
         except OSError as exc:
             raise EventError(500, f"{path.name} cannot be read ({exc.__class__.__name__}).", "config") from None
-        try:
-            return json.loads(text)
         except ValueError:
             if attempt == 0:
                 time.sleep(0.05)
@@ -281,7 +259,7 @@ def _load_state() -> dict[str, Any]:
 
 def _save_state(state: dict[str, Any]) -> None:
     try:
-        _atomic_write_json(state_path(), state)
+        store.write_json(state_path(), state)
     except OSError as exc:
         _warn(f"state.json could not be written ({exc.__class__.__name__}); continuing.")
 

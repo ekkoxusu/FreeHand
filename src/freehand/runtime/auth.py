@@ -30,8 +30,10 @@ from typing import Any, Callable, Iterator
 
 try:
     from .tcp import connect_tcp
+    from . import store
 except ImportError:  # standalone runtime
     from tcp import connect_tcp
+    import store
 
 try:
     import fcntl
@@ -187,19 +189,8 @@ class Store:
         data.setdefault("accounts", {})
         return data
 
-    def _write_private(self, path: Path, text: str) -> None:
-        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-        os.chmod(path, 0o600)
-
     def save(self, data: dict[str, Any]) -> None:
-        self._write_private(self.path, json.dumps(data, indent=1) + "\n")
+        store.write_json(self.path, data)
 
     def host_id(self) -> str:
         """Opaque, stable, per-install ID (urn:uuid form), created once before the first sign-in."""
@@ -211,7 +202,7 @@ class Store:
         except FileNotFoundError:
             pass
         value = f"urn:uuid:{uuid.uuid4()}"
-        self._write_private(path, value + "\n")
+        store.write_text(path, value + "\n")
         return value
 
     def active(self) -> dict[str, Any] | None:

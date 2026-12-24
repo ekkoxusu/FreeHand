@@ -20,7 +20,7 @@ import pytest
 from fakes import FakeResponses, call, make_session, say, transcript
 from freehand import cli, hooks, mcp, server, session, stats
 from freehand.runtime import agent as runtime
-from freehand.runtime import shellenv, wsclient
+from freehand.runtime import shellenv, store, wsclient
 from freehand.snapshots import Snapshots
 
 
@@ -423,21 +423,36 @@ def test_an_interrupted_save_leaves_the_previous_session_files(kind, tmp_path, i
     c = hub.create(None)
     c.save_messages([{"text": "first"}])
     session.set_title(c.dir, "Before")
-    real_write = Path.write_text
+    real_fdopen = store.os.fdopen
 
-    def cut_off(self, data, *args, **kwargs):                     # killed halfway through the write
-        real_write(self, data[: len(data) // 2], *args, **kwargs)
-        raise KeyboardInterrupt
+    class CutOff:
+        def __init__(self, fh):
+            self.fh = fh
 
-    monkeypatch.setattr(Path, "write_text", cut_off)
-    with pytest.raises(KeyboardInterrupt):
-        if kind == "title":
-            session.set_title(c.dir, "After")
-        else:
-            c.save_messages([{"text": "first"}, {"text": "second"}])
-    monkeypatch.setattr(Path, "write_text", real_write)
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.fh.close()
+
+        def write(self, data):                                    # killed halfway through the write
+            self.fh.write(data[: len(data) // 2])
+            self.fh.flush()
+            raise KeyboardInterrupt
+
+    def cut_off(fd, *args, **kwargs):
+        return CutOff(real_fdopen(fd, *args, **kwargs))
+
+    with monkeypatch.context() as m:
+        m.setattr(store.os, "fdopen", cut_off)
+        with pytest.raises(KeyboardInterrupt):
+            if kind == "title":
+                session.set_title(c.dir, "After")
+            else:
+                c.save_messages([{"text": "first"}, {"text": "second"}])
     assert session.info(c.dir).get("title") == "Before"
     assert c.messages() == [{"text": "first"}]
+    assert not list(c.dir.glob(".*.tmp"))
 
 
 def test_models_catalog_sync_updates_context_window_and_pricing_and_stats(capsys):
