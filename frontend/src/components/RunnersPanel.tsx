@@ -250,6 +250,9 @@ export function RunnersPanel({ onClose }: Props) {
         ) : null}
         {runners.map((r) => {
           const cap = r.capabilities || {};
+          const provides: string[] = Array.isArray(cap.provides)
+            ? cap.provides.filter((p: unknown): p is string => typeof p === "string" && p.trim() !== "")
+            : [];
           return (
             <div key={r.id} className={`runner-card ${r.online ? "online" : "offline"}`}>
               <div className="runner-card-top">
@@ -280,6 +283,16 @@ export function RunnersPanel({ onClose }: Props) {
                 <span className="mini-tag">Git: {cap.git_ready ? "OK" : t("Missing")}</span>
                 {cap.runner_version ? <span className="mini-tag mono">v{cap.runner_version}</span> : null}
               </div>
+              {provides.length ? (
+                <div className="runner-provides">
+                  <span className="muted small">{t("Capabilities")}:</span>
+                  {provides.map((p) => (
+                    <span key={p} className="mini-tag">
+                      {p}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
               {cap.blocker ? <div className="muted small">{cap.blocker}</div> : null}
               <div className="runner-card-actions">
                 <button

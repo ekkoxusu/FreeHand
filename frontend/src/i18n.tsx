@@ -40,6 +40,7 @@ const zh: Record<string, string> = {
   "Waiting for first connection": "等待首次上线",
   "Disk free": "可用磁盘",
   "Not ready": "未就绪",
+  "Capabilities": "能力",
   "Deploy project": "部署项目",
   "Install Docker": "安装 Docker",
   "Prune cache": "清理缓存",

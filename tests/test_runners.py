@@ -25,12 +25,18 @@ def test_runner_lifecycle_poll_deploy_cancel_and_revoke(isolated_home):
         mgr.enqueue_job(rid, "install_docker", {})
 
     # Runner polls and reports capabilities -> becomes online
-    poll1 = mgr.poll(rid, capabilities={"os": "darwin", "arch": "arm64", "docker_ready": True, "git_ready": True}, wait_s=0.05)
+    poll1 = mgr.poll(
+        rid,
+        capabilities={"os": "darwin", "arch": "arm64", "docker_ready": True, "git_ready": True,
+                      "provides": ["git", "jenkins", "devops"]},
+        wait_s=0.05,
+    )
     assert poll1["job"] is None
     listed = mgr.list_runners()
     assert len(listed) == 1
     assert listed[0]["online"] is True
     assert listed[0]["capabilities"]["os"] == "darwin"
+    assert listed[0]["capabilities"]["provides"] == ["git", "jenkins", "devops"]
 
     # Enqueue deploy job while a long-poll thread is waiting -> wakes immediately
     polled: dict = {}

@@ -5,25 +5,31 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
 type Capabilities struct {
-	RunnerVersion  string `json:"runner_version"`
-	Hostname       string `json:"hostname"`
-	OS             string `json:"os"`
-	Arch           string `json:"arch"`
-	DockerReady    bool   `json:"docker_ready"`
-	DockerVersion  string `json:"docker_version"`
-	DockerRuntime  string `json:"docker_runtime"`
-	ComposeReady   bool   `json:"compose_ready"`
-	GitReady       bool   `json:"git_ready"`
-	DiskFreeGB     int    `json:"disk_free_gb"`
-	CanAutoInstall bool   `json:"can_auto_install"`
-	Blocker        string `json:"blocker,omitempty"`
+	RunnerVersion  string   `json:"runner_version"`
+	Hostname       string   `json:"hostname"`
+	OS             string   `json:"os"`
+	Arch           string   `json:"arch"`
+	DockerReady    bool     `json:"docker_ready"`
+	DockerVersion  string   `json:"docker_version"`
+	DockerRuntime  string   `json:"docker_runtime"`
+	ComposeReady   bool     `json:"compose_ready"`
+	GitReady       bool     `json:"git_ready"`
+	DiskFreeGB     int      `json:"disk_free_gb"`
+	CanAutoInstall bool     `json:"can_auto_install"`
+	Blocker        string   `json:"blocker,omitempty"`
+	Provides       []string `json:"provides"`
 }
+
+var declaredCapabilities string
+
+const maxProvidedCapabilities = 32
 
 func runCmd(ctx context.Context, dir string, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
@@ -107,6 +113,23 @@ func probeCapabilities() Capabilities {
 		}
 	}
 
+	auto := make([]string, 0, 8)
+	if cap.GitReady {
+		auto = append(auto, "git")
+	}
+	if cap.DockerReady {
+		auto = append(auto, "docker")
+	}
+	if cap.ComposeReady {
+		auto = append(auto, "compose")
+	}
+	for _, bin := range []string{"java", "mvn", "node"} {
+		if _, err := exec.LookPath(bin); err == nil {
+			auto = append(auto, bin)
+		}
+	}
+	cap.Provides = mergeCapabilities(auto, declaredCapabilities)
+
 	if !cap.DockerReady {
 		switch runtime.GOOS {
 		case "linux":
@@ -128,4 +151,40 @@ func probeCapabilities() Capabilities {
 		}
 	}
 	return cap
+}
+
+func validCapabilityName(name string) bool {
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// normalizeProvides trims, lowercases, filters to [a-z0-9._-]{1,32}, dedupes, sorts and caps at 32 names.
+func normalizeProvides(names []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(names))
+	for _, raw := range names {
+		name := strings.ToLower(strings.TrimSpace(raw))
+		if name == "" || len(name) > 32 || !validCapabilityName(name) || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	if len(out) > maxProvidedCapabilities {
+		out = out[:maxProvidedCapabilities]
+	}
+	return out
+}
+
+// mergeCapabilities joins auto-detected names with comma-separated declarations and normalizes the result.
+func mergeCapabilities(auto []string, declared string) []string {
+	names := append([]string{}, auto...)
+	names = append(names, strings.Split(declared, ",")...)
+	return normalizeProvides(names)
 }

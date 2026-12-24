@@ -61,6 +61,9 @@ add model tools, change messages, or introduce automatic agent workflows.
   Terminal also opens with Cmd/Ctrl-J.
 - The start page keeps the project picker, suggestions and composer together; the picker lists every project, the
   one in use ticked. During a conversation the composer returns to the bottom.
+- In **Nodes**, each remote runner card lists the capabilities reported in `capabilities.provides` (for example
+  `git`, `jenkins`, `devops`), alongside the existing Docker/Git readiness labels. Older runners without `provides`
+  keep showing those labels and omit the capability row.
 - The side panel's tabs (Changes, Files, Git, Preview) are a segmented control in its header; Activity opens from the
   sidebar. Opened from the header, the panel shows the tab last chosen while it has something to show (Preview only
   where a site was opened), else the conversation's changes, else its files. Empty tabs say what would be there.

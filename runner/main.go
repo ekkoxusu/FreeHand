@@ -127,7 +127,10 @@ func main() {
 	server := flag.String("server", os.Getenv("SU_RUNNER_SERVER"), "Su control plane URL (e.g. http://10.8.0.1:18098)")
 	token := flag.String("token", os.Getenv("SU_RUNNER_TOKEN"), "Runner registration token")
 	probeOnly := flag.Bool("probe", false, "Print local machine capabilities JSON and exit")
+	capabilities := flag.String("capabilities", os.Getenv("SU_RUNNER_CAPABILITIES"),
+		"Comma-separated node capabilities (e.g. git,jenkins,devops); overrides SU_RUNNER_CAPABILITIES")
 	flag.Parse()
+	declaredCapabilities = *capabilities
 
 	if *probeOnly {
 		b, _ := json.MarshalIndent(probeCapabilities(), "", "  ")

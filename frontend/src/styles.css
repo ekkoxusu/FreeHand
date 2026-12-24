@@ -4378,6 +4378,21 @@ html[data-theme="light"] .jsonrender-card {
   gap: 6px;
 }
 
+.runner-provides {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.runner-provides .mini-tag {
+  margin-left: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .runner-card-actions {
   display: flex;
   flex-wrap: wrap;
