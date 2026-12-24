@@ -22,6 +22,7 @@ import hmac
 import json
 import os
 import queue
+import hashlib
 import re
 import secrets
 import subprocess
@@ -35,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from freehand import (__version__, a2a, agui, attachments, bot_api, bots, connections, export, mcp, modelicons,
-                      schedules, session, ui, usercommands, workbench)
+                      runners, schedules, session, ui, usercommands, workbench)
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.html_preview import HTML_FILES, HTMLPreviews
 from freehand.runtime import auth, providers
@@ -282,6 +283,7 @@ class Hub:
         self.bot_api = bot_api.BotAPI(self)
         self.a2a = self.bot_api.a2a
         self.scheduler = self.bot_api.scheduler
+        self.runners = runners.RunnerManager()
         self._closed = False
 
     def bot_settings(self) -> dict[str, Any]:
@@ -298,6 +300,9 @@ class Hub:
 
     def run_schedule(self, bot_id: str, session_id: str, prompt: str) -> tuple[str, str]:
         return self.bot_api.run_schedule(bot_id, session_id, prompt)
+
+    def _run_controller(self, session_id: str, text: str, timeout: float | None = None) -> tuple[str, str, str]:
+        return self.bot_api._run_controller(session_id, text, timeout=timeout)
 
     # ---- primary session & worker session dispatch -------------------------------------------------------------- #
     def ensure_primary_session(self, bot_id: str) -> str:
@@ -649,6 +654,77 @@ class Hub:
                  "sessions": rows.get(p, []) if p in every else rows.get(p, [])[:MAX_LISTED],
                  "count": len(rows.get(p, [])), "archived": archived.get(p, 0)}
                 for p, n in list(zip(shown, names))[:max(limit, 1)]]
+
+    def get_deploy_target(self, sid: str) -> dict[str, Any]:
+        c = self.controller(sid)
+        info = session.info(c.dir)
+        target = info.get("deploy_target")
+        if not isinstance(target, dict):
+            return {"deploy_target": None, "last_deploy": info.get("last_deploy")}
+        enriched = dict(target)
+        rid = str(target.get("runner_id") or "").strip()
+        if rid:
+            matched = next((r for r in self.runners.list_runners() if r["id"] == rid), None)
+            if matched:
+                enriched["runner_name"] = matched["name"]
+                enriched["online"] = matched["online"]
+                enriched["capabilities"] = matched.get("capabilities") or {}
+            else:
+                enriched["online"] = False
+        return {"deploy_target": enriched, "last_deploy": info.get("last_deploy")}
+
+    def set_deploy_target(self, sid: str, data: dict[str, Any]) -> dict[str, Any]:
+        c = self.controller(sid)
+        if data.get("clear") is True or (not str(data.get("runner_id") or "").strip()):
+            session.update_info(c.dir, {"deploy_target": None})
+            c.emit({"type": "flags", "state": c.state()})
+            return self.get_deploy_target(sid)
+        rid = str(data.get("runner_id") or "").strip()
+        matched = next((r for r in self.runners.list_runners() if r["id"] == rid), None)
+        if not matched:
+            raise ApiError(404, f"Unknown runner {rid!r}.")
+        target = {
+            "runner_id": rid,
+            "runner_name": matched["name"],
+            **{
+                k: str(data[k]).strip()
+                for k in ("local_path", "repo_url", "branch", "project_name", "compose_file",
+                          "dockerfile", "image", "container", "port_map", "health_url")
+                if data.get(k) and str(data[k]).strip()
+            },
+        }
+        session.update_info(c.dir, {"deploy_target": target})
+        c.emit({"type": "flags", "state": c.state()})
+        return self.get_deploy_target(sid)
+
+    def deploy_session_target(self, sid: str, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+        c = self.controller(sid)
+        info = session.info(c.dir)
+        bound = info.get("deploy_target") if isinstance(info.get("deploy_target"), dict) else {}
+        merged = {**bound, **{k: v for k, v in (overrides or {}).items() if v not in (None, "")}}
+        rid = str(merged.get("runner_id") or "").strip()
+        if not rid:
+            online = [{"id": r["id"], "name": r["name"], "os": (r.get("capabilities") or {}).get("os")}
+                      for r in self.runners.list_runners() if r["online"]]
+            raise ApiError(400, f"No deploy target bound to this session. Online runners: {json.dumps(online, ensure_ascii=False)}")
+        params = {
+            k: str(merged[k]).strip()
+            for k in ("repo_url", "branch", "local_path", "project_name", "compose_file",
+                      "dockerfile", "image", "container", "port_map", "health_url")
+            if merged.get(k) and str(merged[k]).strip()
+        }
+        if not params.get("repo_url") and not params.get("local_path"):
+            raise ApiError(400, "Provide repo_url or local_path in the session deploy target.")
+        job = self.runners.enqueue_job(rid, "deploy", params)
+        session.update_info(c.dir, {
+            "last_deploy": {
+                "job_id": job["id"],
+                "runner_id": rid,
+                "runner_name": job.get("runner_name") or rid,
+                "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            }
+        })
+        return {"job": job, **self.get_deploy_target(sid)}
 
     def row(self, s: dict[str, Any]) -> dict[str, Any]:
         """A session as the sidebar lists it."""
@@ -1169,7 +1245,7 @@ class Handler(BaseHTTPRequestHandler):
             self.json({"error": str(exc), "code": exc.code}, exc.status)
         except (ControlError, session.SettingsError) as exc:
             self.json({"error": str(exc), "code": "refused", "detail": getattr(exc, "detail", "")}, 409)
-        except (bots.BotError, schedules.ScheduleError, a2a.A2AError) as exc:
+        except (bots.BotError, schedules.ScheduleError, a2a.A2AError, runners.RunnerError) as exc:
             self.json({"error": str(exc), "code": "refused"}, int(getattr(exc, "status", 400)))
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -1197,6 +1273,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         self.hub.active = time.time()
         url = urllib.parse.urlsplit(self.path)
+        if url.path.startswith("/api/runner-agent/"):
+            self._runner_agent_get([p for p in url.path.split("/") if p])
+            return
         query = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
         if not self.own_host():
             self.reply(403, b"Not this server's host.\n", "text/plain; charset=utf-8")
@@ -1304,9 +1383,34 @@ class Handler(BaseHTTPRequestHandler):
         elif parts == ["api", "files"]:
             cwd = hub.location(query)
             self.json({"files": hub.files(cwd, query.get("q", "")) if cwd else []})
+        elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "deploy-target":
+            self.json(hub.get_deploy_target(parts[2]))
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "summary":
             limit = int(query.get("limit") or 12)
             self.json(hub.read_session_summary(parts[2], limit=limit))
+        elif parts == ["api", "runners"]:
+            self.json({
+                "runners": hub.runners.list_runners(),
+                "jobs": hub.runners.list_jobs(limit=30),
+                "downloads": runners.available_downloads(),
+            })
+        elif len(parts) == 4 and parts[:3] == ["api", "runners", "jobs"]:
+            self.json(hub.runners.get_job(parts[3]))
+        elif len(parts) == 4 and parts[:3] == ["api", "runners", "download"]:
+            name = parts[3]
+            if name not in runners.ALLOWED_DOWNLOADS:
+                raise ApiError(404, "Not found.")
+            path = runners.downloads_dir() / name
+            if not path.is_file():
+                raise ApiError(404, "Runner binary is not available on this server yet.")
+            raw = path.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
         elif len(parts) >= 2 and parts[:2] in (["api", "bots"], ["api", "a2a"]):
             res = hub.bot_api.get(parts, query)
             if res is None:
@@ -1471,8 +1575,74 @@ class Handler(BaseHTTPRequestHandler):
                 if inbox.put in c.listeners:
                     c.listeners.remove(inbox.put)
 
+    def _runner_agent_get(self, parts: list[str]) -> None:
+        raw_auth = self.headers.get("Authorization") or ""
+        token = raw_auth[7:].strip() if raw_auth.startswith("Bearer ") else ""
+        rid = self.hub.runners.authenticate(token)
+        if not rid:
+            self.json({"error": "Invalid or revoked runner token.", "code": "unauthorized"}, 401)
+            return
+        if len(parts) == 4 and parts[:3] == ["api", "runner-agent", "download"]:
+            name = parts[3]
+            if name not in runners.ALLOWED_DOWNLOADS:
+                self.json({"error": "Not found."}, 404)
+                return
+            path = runners.downloads_dir() / name
+            if not path.is_file():
+                self.json({"error": "Runner binary is not available on this server yet."}, 404)
+                return
+            raw = path.read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("X-Su-Runner-Sha256", digest)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        self.json({"error": "Not found."}, 404)
+
+    def _runner_agent_post(self, parts: list[str]) -> None:
+        raw_auth = self.headers.get("Authorization") or ""
+        token = raw_auth[7:].strip() if raw_auth.startswith("Bearer ") else ""
+        rid = self.hub.runners.authenticate(token)
+        if not rid:
+            self.json({"error": "Invalid or revoked runner token.", "code": "unauthorized"}, 401)
+            return
+        try:
+            data = self.body()
+            if parts == ["api", "runner-agent", "poll"]:
+                wait_s = float(data.get("wait_s", 25.0))
+                self.json(self.hub.runners.poll(rid, capabilities=data.get("capabilities"), wait_s=wait_s))
+                return
+            if len(parts) == 5 and parts[:3] == ["api", "runner-agent", "jobs"] and parts[4] == "log":
+                self.hub.runners.append_log(rid, parts[3], str(data.get("line") or ""))
+                self.json({"ok": True})
+                return
+            if len(parts) == 5 and parts[:3] == ["api", "runner-agent", "jobs"] and parts[4] == "finish":
+                self.hub.runners.finish_job(
+                    rid, parts[3], str(data.get("status") or "done"),
+                    detail=str(data.get("detail") or ""),
+                    capabilities=data.get("capabilities"),
+                )
+                self.json({"ok": True})
+                return
+            self.json({"error": "Not found."}, 404)
+        except runners.RunnerError as exc:
+            self.json({"error": str(exc), "code": "runner_error"}, int(getattr(exc, "status", 400)))
+        except ApiError as exc:
+            self.json(exc.payload, exc.status)
+        except Exception as exc:  # noqa: BLE001
+            self.json(unexpected(exc), 500)
+
     def do_POST(self) -> None:
         self.hub.active = time.time()
+        url_path = urllib.parse.urlsplit(self.path).path
+        if url_path.startswith("/api/runner-agent/"):
+            self._runner_agent_post([p for p in url_path.split("/") if p])
+            return
         if not self.allowed(changing=True):
             # the body is not read: the connection cannot carry another request, which would start inside it
             self.close_connection = True
@@ -1531,6 +1701,45 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 cwd = hub.location(data)
             return {"id": hub.create(cwd, data.get("worktree"), bot=str(bot) if bot is not None else None).dir.name}
+        if parts == ["api", "runners"]:
+            return hub.runners.create_runner(str(data.get("name") or ""), tags=data.get("tags"))
+        if len(parts) == 4 and parts[:2] == ["api", "runners"]:
+            rid, action = parts[2], parts[3]
+            if action == "revoke":
+                return {"runner": hub.runners.revoke_runner(rid)}
+            if action == "delete":
+                hub.runners.delete_runner(rid)
+                return {"ok": True}
+            if action == "install-env":
+                return {"job": hub.runners.enqueue_job(rid, "install_docker", {})}
+            if action == "prune":
+                return {"job": hub.runners.enqueue_job(rid, "prune", {})}
+            if action == "self-update":
+                return {"job": hub.runners.enqueue_job(rid, "self_update", {})}
+            if action == "exec":
+                cmd = str(data.get("command") or "").strip()
+                if not cmd:
+                    raise ApiError(400, "command is required.")
+                params: dict[str, Any] = {"command": cmd}
+                if data.get("workdir") and str(data["workdir"]).strip():
+                    params["workdir"] = str(data["workdir"]).strip()
+                job = hub.runners.enqueue_job(rid, "exec", params)
+                if data.get("wait"):
+                    timeout_s = float(data.get("timeout_s") or 120.0)
+                    return {"job": hub.runners.wait_job(job["id"], timeout_s=timeout_s)}
+                return {"job": job}
+            if action == "deploy":
+                params = {
+                    k: str(data[k]).strip()
+                    for k in ("repo_url", "branch", "local_path", "project_name", "compose_file",
+                              "dockerfile", "image", "container", "port_map", "health_url")
+                    if data.get(k)
+                }
+                if not params.get("repo_url") and not params.get("local_path"):
+                    raise ApiError(400, "Provide repo_url or local_path to deploy.")
+                return {"job": hub.runners.enqueue_job(rid, "deploy", params)}
+        if len(parts) == 5 and parts[:3] == ["api", "runners", "jobs"] and parts[4] == "cancel":
+            return {"job": hub.runners.cancel_job(parts[3])}
         if len(parts) >= 2 and parts[:2] in (["api", "bots"], ["api", "a2a"]):
             res = hub.bot_api.post(parts, data)
             if res is not None:
@@ -1649,6 +1858,10 @@ class Handler(BaseHTTPRequestHandler):
                 return {"state": c.state()}
             if action == "branch":
                 return {"id": c.branch(int(data.get("n", -1))).name}
+            if action == "deploy-target":
+                return hub.set_deploy_target(parts[2], data)
+            if action == "deploy-now":
+                return hub.deploy_session_target(parts[2], data)
             if action == "dispatch-send":
                 return hub.send_to_worker_session(parts[2], str(data.get("text") or ""),
                                                   mode=str(data.get("mode") or "queue"))

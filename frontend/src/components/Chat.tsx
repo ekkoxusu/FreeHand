@@ -262,11 +262,7 @@ export function Chat({
   const [availRunners, setAvailRunners] = useState<any[]>([]);
   const [deployDraft, setDeployDraft] = useState({
     runner_id: "",
-    repo_url: "",
-    branch: "",
     local_path: "",
-    port_map: "",
-    health_url: "",
   });
   const [deployNote, setDeployNote] = useState("");
   const [images, setImages] = useState<{ name: string; mime: string; data: string; size: number; url: string }[]>([]);
@@ -1305,36 +1301,32 @@ export function Chat({
     setDeployNote("");
     setDeployDraft({
       runner_id: deployTarget?.runner_id || "",
-      repo_url: deployTarget?.repo_url || "",
-      branch: deployTarget?.branch || "",
       local_path: deployTarget?.local_path || "",
-      port_map: deployTarget?.port_map || "",
-      health_url: deployTarget?.health_url || "",
     });
     setDeployModalOpen(true);
     try {
-      const res = await apiGet("/api/runners");
-      setAvailRunners(Array.isArray(res?.runners) ? res.runners : []);
+      const [rRes, tRes] = await Promise.all([
+        apiGet("/api/runners").catch(() => ({ runners: [] })),
+        apiGet(`/api/sessions/${encodeURIComponent(sessionId)}/deploy-target`).catch(() => null),
+      ]);
+      setAvailRunners(Array.isArray(rRes?.runners) ? rRes.runners : []);
+      if (tRes) {
+        setDeployTarget(tRes.deploy_target || null);
+        setLastDeploy(tRes.last_deploy || null);
+      }
     } catch {
       setAvailRunners([]);
     }
   };
 
-  const saveDeployTarget = async (andDeploy: boolean) => {
+  const saveDeployTarget = async () => {
     setError("");
     setDeployNote("");
     try {
       const saved = await apiPost(`/api/sessions/${encodeURIComponent(sessionId)}/deploy-target`, deployDraft);
       setDeployTarget(saved?.deploy_target || null);
       setLastDeploy(saved?.last_deploy || null);
-      if (andDeploy) {
-        const res = await apiPost(`/api/sessions/${encodeURIComponent(sessionId)}/deploy-now`, deployDraft);
-        setDeployTarget(res?.deploy_target || saved?.deploy_target || null);
-        setLastDeploy(res?.last_deploy || null);
-        setDeployNote(`${t("Deploy job started")}: ${res?.job?.id || ""}`);
-      } else {
-        setDeployModalOpen(false);
-      }
+      setDeployModalOpen(false);
     } catch (e) {
       setError(errorText(e));
     }
@@ -2322,7 +2314,7 @@ export function Chat({
             className="bot-create-form"
             onSubmit={(e) => {
               e.preventDefault();
-              void saveDeployTarget(false);
+              void saveDeployTarget();
             }}
           >
             <label>
@@ -2341,45 +2333,16 @@ export function Chat({
               </select>
             </label>
             <label>
-              {t("Git repository URL (cloned/pulled on client)")}
-              <input
-                value={deployDraft.repo_url}
-                onChange={(e) => setDeployDraft({ ...deployDraft, repo_url: e.target.value })}
-                placeholder="https://github.com/user/repo.git"
-              />
-            </label>
-            <label>
-              {t("Branch (optional)")}
-              <input
-                value={deployDraft.branch}
-                onChange={(e) => setDeployDraft({ ...deployDraft, branch: e.target.value })}
-                placeholder="main"
-              />
-            </label>
-            <label>
-              {t("Or existing client local path")}
+              {t("Client workspace directory (optional)")}
               <input
                 value={deployDraft.local_path}
                 onChange={(e) => setDeployDraft({ ...deployDraft, local_path: e.target.value })}
-                placeholder="~/work/my-app"
+                placeholder="~/work"
               />
             </label>
-            <label>
-              {t("Port mapping (optional, for Dockerfile)")}
-              <input
-                value={deployDraft.port_map}
-                onChange={(e) => setDeployDraft({ ...deployDraft, port_map: e.target.value })}
-                placeholder="127.0.0.1:8080:80"
-              />
-            </label>
-            <label>
-              {t("Health check URL on client (optional)")}
-              <input
-                value={deployDraft.health_url}
-                onChange={(e) => setDeployDraft({ ...deployDraft, health_url: e.target.value })}
-                placeholder="http://127.0.0.1:8080/health"
-              />
-            </label>
+            <div className="muted small">
+              {t("AI can manage all files, Git repos, and multiple Docker services inside this machine's directory.")}
+            </div>
             {lastDeploy ? (
               <div className="muted small mono">
                 {t("Last deploy")}: {lastDeploy.runner_name} · {lastDeploy.job_id} ({lastDeploy.time})
@@ -2392,16 +2355,11 @@ export function Chat({
                   {t("Clear binding")}
                 </button>
               ) : null}
-              <button className="ghost" type="submit">
-                {t("Save target")}
+              <button className="ghost" type="button" onClick={() => setDeployModalOpen(false)}>
+                {t("Cancel")}
               </button>
-              <button
-                className="primary"
-                type="button"
-                disabled={!deployDraft.runner_id}
-                onClick={() => void saveDeployTarget(true)}
-              >
-                {t("Save & deploy now")}
+              <button className="primary" type="submit">
+                {t("Save target")}
               </button>
             </div>
           </form>

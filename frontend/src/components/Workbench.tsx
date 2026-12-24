@@ -11,7 +11,7 @@ interface Props {
   onPendingFileHandled?: () => void;
 }
 
-type Tab = "files" | "git" | "terminal" | "preview" | "scripts";
+type Tab = "files" | "git" | "terminal" | "preview" | "scripts" | "runner_logs";
 
 export function WorkbenchPanel({ sessionId, onClose, onSessionCreated, pendingFile, onPendingFileHandled }: Props) {
   const { t } = useI18n();
@@ -32,6 +32,7 @@ export function WorkbenchPanel({ sessionId, onClose, onSessionCreated, pendingFi
     ["terminal", "Terminal"],
     ["preview", "Preview"],
     ["scripts", "Project scripts"],
+    ["runner_logs", "Node logs"],
   ];
 
   return (
@@ -74,6 +75,7 @@ export function WorkbenchPanel({ sessionId, onClose, onSessionCreated, pendingFi
               }}
             />
           ) : null}
+          {tab === "runner_logs" ? <RunnerLogsTab /> : null}
         </div>
       )}
     </div>
@@ -1332,6 +1334,122 @@ function ScriptsTab({ sessionId, onRun }: { sessionId: string; onRun: (command: 
           {t("Save")}
         </button>
       </div>
+    </div>
+  );
+}
+
+function RunnerLogsTab() {
+  const { t } = useI18n();
+  const [jobs, setJobs] = useState<any[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<any | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [error, setError] = useState("");
+
+  const loadJobs = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await apiGet("/api/runners");
+      setJobs(Array.isArray(data?.jobs) ? data.jobs : []);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const loadJobDetail = useCallback(async (jobId: string) => {
+    setSelectedId(jobId);
+    setLoadingDetail(true);
+    setError("");
+    try {
+      const d = await apiGet(`/api/runners/jobs/${encodeURIComponent(jobId)}`);
+      setDetail(d);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setLoadingDetail(false);
+    }
+  }, []);
+
+  const cancelJob = async (jobId: string) => {
+    try {
+      await apiPost(`/api/runners/jobs/${encodeURIComponent(jobId)}/cancel`, {});
+      await loadJobDetail(jobId);
+      await loadJobs();
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  useEffect(() => {
+    void loadJobs();
+  }, [loadJobs]);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12, padding: 12, height: "100%", overflow: "auto" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <span className="muted small">{t("Click a job ID to view its build logs.")}</span>
+        <button className="ghost small" onClick={() => void loadJobs()}>
+          ↻ {t("Refresh")}
+        </button>
+      </div>
+      {error ? <div className="error-banner">{error}</div> : null}
+      <div className="runner-jobs-list">
+        {loading && !jobs.length ? <div className="muted small">{t("Loading…")}</div> : null}
+        {!loading && !jobs.length ? <div className="muted small">{t("No jobs yet")}</div> : null}
+        {jobs.map((j) => (
+          <button
+            key={j.id}
+            className={`runner-job-row ${selectedId === j.id ? "active" : ""}`}
+            onClick={() => void loadJobDetail(j.id)}
+          >
+            <span
+              className={`worker-status-dot ${
+                j.status === "running" || j.status === "queued"
+                  ? "status-running"
+                  : j.status === "done"
+                    ? "status-done"
+                    : "status-error"
+              }`}
+            />
+            <span className="mono small">{j.id}</span>
+            <span className="runner-job-name">
+              {j.runner_name} · {j.type}
+            </span>
+            <span className="muted small mono">{j.status}</span>
+          </button>
+        ))}
+      </div>
+      {selectedId ? (
+        <div className="runner-log-box">
+          <div className="runner-log-head">
+            <span className="mono small">
+              {selectedId}
+              {detail ? ` · ${detail.runner_name} · ${detail.status}${detail.detail ? ` (${detail.detail})` : ""}` : ""}
+            </span>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button className="ghost small" onClick={() => void loadJobDetail(selectedId)}>
+                ↻ {t("Refresh")}
+              </button>
+              {detail && (detail.status === "running" || detail.status === "queued") ? (
+                <button className="ghost small danger-text" onClick={() => void cancelJob(selectedId)}>
+                  {t("Cancel job")}
+                </button>
+              ) : null}
+            </div>
+          </div>
+          <pre className="runner-log-pre">
+            {loadingDetail && !detail
+              ? t("Loading…")
+              : detail && (detail.logs || []).length
+                ? detail.logs.join("\n")
+                : t("Waiting for logs…")}
+          </pre>
+        </div>
+      ) : null}
     </div>
   );
 }

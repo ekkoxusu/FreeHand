@@ -16,6 +16,67 @@ const zh: Record<string, string> = {
   "Archive the current primary session and start a fresh one?": "将当前主会话归档保留历史，并开启一个全新主会话？",
   "Back to primary session": "返回主会话",
   "Completed": "已完成",
+  "Quote": "引用",
+  "Quoting": "引用",
+  "Recall": "撤回",
+  "Recall message": "撤回消息",
+  "Recall message and edit": "撤回本条消息并重新编辑",
+  "Confirm recall": "确认撤回",
+  "This will remove this message and any replies after it, and place the original text back in the input box.":
+    "撤回后将移除本条消息及之后的回复记录，并将原内容放回输入框便于修改重发。",
+  "Quote selection": "引用选中内容",
+  "Branch conversation from here": "从此处创建分支会话",
+  "Nodes": "节点",
+  "Remote Runners": "远程节点",
+  "Connect Windows, macOS, or Linux machines to build & deploy Git projects with Docker.":
+    "接入 Windows / macOS / Linux 机器，在客户端拉取 Git 代码并以 Docker 构建部署。",
+  "Add machine": "添加机器",
+  "Download su-runner client:": "下载 su-runner 客户端：",
+  "No machines registered yet. Click 'Add machine' to generate a runner token.":
+    "尚未添加机器。点击「添加机器」生成独立连接令牌。",
+  "Online": "在线",
+  "Offline": "离线",
+  "Revoked": "已吊销",
+  "Waiting for first connection": "等待首次上线",
+  "Disk free": "可用磁盘",
+  "Not ready": "未就绪",
+  "Deploy project": "部署项目",
+  "Install Docker": "安装 Docker",
+  "Prune cache": "清理缓存",
+  "Update client": "更新客户端",
+  "Revoke": "吊销",
+  "Recent jobs": "最近任务",
+  "No jobs yet": "暂无任务",
+  "Cancel job": "取消任务",
+  "Waiting for logs…": "等待日志输出…",
+  "Copy this token now (shown once). Run the command below on your target machine:":
+    "请立即复制此令牌（仅显示一次），然后在目标机器上执行对应命令：",
+  "Copy token": "复制令牌",
+  "Machine name": "机器名称",
+  "Tags (comma separated, optional)": "标签（逗号分隔，可选）",
+  "Create runner": "创建节点",
+  "Git repository URL (cloned/pulled on client)": "Git 仓库地址（在客户机克隆/拉取）",
+  "Branch (optional)": "分支（可选）",
+  "Or existing client local path": "或客户机已有本地目录",
+  "Port mapping (optional, for Dockerfile)": "端口映射（可选，用于 Dockerfile）",
+  "Health check URL on client (optional)": "客户机健康检查 URL（可选）",
+  "Start Docker deploy": "开始 Docker 部署",
+  "Revoke token for": "确认吊销该机器的令牌：",
+  "Delete runner": "确认删除该节点：",
+  "Deploy target": "部署目标",
+  "Session deploy target": "当前会话部署目标",
+  "Bind deploy target machine": "为当前会话绑定部署目标机器",
+  "Target machine": "目标机器",
+  "— Not bound —": "— 未绑定 —",
+  "Last deploy": "最近部署",
+  "Clear binding": "清除绑定",
+  "Save target": "保存目标",
+  "Build logs": "构建日志",
+  "Node logs": "节点日志",
+  "Click a job ID to view its build logs.": "点击任务 ID 查看构建日志。",
+  "Client workspace directory (optional)": "客户机工作目录（可选）",
+  "AI can manage all files, Git repos, and multiple Docker services inside this machine's directory.":
+    "AI 可直接操作该机器目录下的所有文件、Git 仓库与多个 Docker 服务。",
   "Settings": "设置",
   "Close settings": "关闭设置",
   "Back to chat": "返回对话",
@@ -730,11 +791,12 @@ export function initialLang(): Lang {
       const parsed = JSON.parse(raw);
       if (parsed?.language === "zh" || parsed?.language === "en") return parsed.language;
     }
-    if (localStorage.getItem("freehand.language") === "zh") return "zh";
+    const legacy = localStorage.getItem("freehand.language");
+    if (legacy === "zh" || legacy === "en") return legacy;
   } catch {
     // ignore broken storage
   }
-  return "en";
+  return "zh";
 }
 
 export function persistLang(lang: Lang): void {
@@ -764,9 +826,9 @@ interface I18nValue {
 }
 
 const I18nContext = createContext<I18nValue>({
-  lang: "en",
+  lang: "zh",
   setLang: () => {},
-  t: (text, vars) => translate(text, "en", vars),
+  t: (text, vars) => translate(text, "zh", vars),
 });
 
 export function I18nProvider({ children }: { children: ReactNode }) {

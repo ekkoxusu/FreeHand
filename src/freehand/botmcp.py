@@ -118,6 +118,56 @@ TOOLS: list[dict[str, Any]] = [
      "inputSchema": _schema({"session_id": {"type": "string"}, "text": {"type": "string"},
                              "mode": {"type": "string", "enum": ["queue", "steer"], "default": "queue"}},
                             ["session_id", "text"])},
+    {"name": "runner_list",
+     "description": "List registered remote runner machines (Windows/macOS/Linux), their online status, OS/arch, Docker readiness, and recent jobs.",
+     "inputSchema": _schema({})},
+    {"name": "runner_install_env",
+     "description": "Trigger idempotent Docker environment installation on an online remote runner machine.",
+     "inputSchema": _schema({"runner_id": {"type": "string", "description": "Runner id from runner_list"}}, ["runner_id"])},
+    {"name": "runner_deploy",
+     "description": "Build and deploy a Git repository or client local folder using Docker on a remote runner. "
+     "Automatically uses the current session's bound deploy_target if runner_id is omitted; refuses to guess if unbound "
+     "or if runner_id differs from the bound target unless override=true.",
+     "inputSchema": _schema({
+         "runner_id": {"type": "string", "description": "Optional runner id; defaults to current session's bound deploy_target"},
+         "override": {"type": "boolean", "default": False,
+                      "description": "Must be true to deploy to a different runner than the session's bound target"},
+         "repo_url": {"type": "string", "description": "Git repository URL to clone/pull on the runner"},
+         "branch": {"type": "string", "description": "Optional Git branch"},
+         "local_path": {"type": "string", "description": "Optional existing local folder path on the runner"},
+         "project_name": {"type": "string"},
+         "compose_file": {"type": "string"},
+         "dockerfile": {"type": "string"},
+         "image": {"type": "string"},
+         "container": {"type": "string"},
+         "port_map": {"type": "string", "description": "Optional host:container port mapping, e.g. 8080:80"},
+         "health_url": {"type": "string", "description": "Optional health check URL on the runner, e.g. http://127.0.0.1:8080/health"}},
+         [])},
+    {"name": "session_deploy_target",
+     "description": "Get or update the current session's bound remote runner machine and working directory.",
+     "inputSchema": _schema({
+         "runner_id": {"type": "string", "description": "Bind to this runner id (omit to read current binding)"},
+         "clear": {"type": "boolean", "default": False},
+         "local_path": {"type": "string", "description": "Optional working root directory on the client machine"}},
+         [])},
+    {"name": "runner_exec",
+     "description": "Run a shell command inside the client machine's local directory (supports managing multiple "
+     "services, git, docker, files, etc.). Uses the current session's bound runner and local_path by default; "
+     "refuses to guess if unbound or if runner_id differs from the bound target unless override=true.",
+     "inputSchema": _schema({
+         "command": {"type": "string", "description": "Shell command to run on the client machine"},
+         "workdir": {"type": "string", "description": "Optional directory on the client; defaults to session's local_path"},
+         "runner_id": {"type": "string", "description": "Optional runner id; defaults to session's bound deploy_target"},
+         "override": {"type": "boolean", "default": False},
+         "wait": {"type": "boolean", "default": True, "description": "Wait for command completion and return output logs"},
+         "timeout_s": {"type": "number", "default": 120}},
+         ["command"])},
+    {"name": "runner_job_status",
+     "description": "Fetch status and streaming build logs for a runner job.",
+     "inputSchema": _schema({"job_id": {"type": "string"}}, ["job_id"])},
+    {"name": "runner_self_update",
+     "description": "Trigger an online remote runner to download the latest su-runner binary from the control plane, verify SHA-256, replace itself, and restart automatically.",
+     "inputSchema": _schema({"runner_id": {"type": "string"}}, ["runner_id"])},
 ]
 
 
@@ -245,6 +295,111 @@ def call_tool(name: str, args: dict[str, Any]) -> str:
         data = post(f"/api/sessions/{quote(sid)}/dispatch-send",
                     {"text": str(args.get("text") or ""), "mode": str(args.get("mode") or "queue")})
         return _json(data)
+    if name == "runner_list":
+        data = get("/api/runners")
+        return _json({"runners": data.get("runners", []), "jobs": data.get("jobs", [])[:10]})
+    if name == "runner_install_env":
+        rid = str(args.get("runner_id") or "").strip()
+        if not rid:
+            raise ToolError("runner_id is required.")
+        data = post(f"/api/runners/{quote(rid)}/install-env", {})
+        return _json(data.get("job") or data)
+    if name == "session_deploy_target":
+        sid = _current_session_id()
+        if not sid:
+            raise ToolError("No current session id available (FREEHAND_SESSION_ID not set).")
+        if args.get("clear") or args.get("runner_id"):
+            data = post(f"/api/sessions/{quote(sid)}/deploy-target", args)
+            return _json(data)
+        data = get(f"/api/sessions/{quote(sid)}/deploy-target")
+        return _json(data)
+    if name == "runner_deploy":
+        sid = _current_session_id()
+        bound: dict[str, Any] = {}
+        if sid:
+            try:
+                bt = get(f"/api/sessions/{quote(sid)}/deploy-target")
+                if isinstance(bt.get("deploy_target"), dict):
+                    bound = bt["deploy_target"]
+            except Exception:  # noqa: BLE001
+                bound = {}
+        asked_rid = str(args.get("runner_id") or "").strip()
+        bound_rid = str(bound.get("runner_id") or "").strip()
+        override = bool(args.get("override", False))
+
+        if bound_rid and asked_rid and asked_rid != bound_rid and not override:
+            raise ToolError(
+                f"This session is bound to runner {bound.get('runner_name') or bound_rid} ({bound_rid}), "
+                f"not {asked_rid}. Ask the user before switching, or pass override=true / update session_deploy_target."
+            )
+        rid = asked_rid or bound_rid
+        if not rid:
+            avail = get("/api/runners").get("runners", [])
+            online = [{"id": r.get("id"), "name": r.get("name"), "os": (r.get("capabilities") or {}).get("os")}
+                      for r in avail if r.get("online")]
+            raise ToolError(
+                "No target runner specified and this session has no bound deploy_target. "
+                f"Please ask the user which machine to deploy to (online: {_json(online)})."
+            )
+        merged = {**bound, **{k: v for k, v in args.items() if v not in (None, "")}}
+        body = {k: merged[k] for k in ("repo_url", "branch", "local_path", "project_name", "compose_file",
+                                       "dockerfile", "image", "container", "port_map", "health_url") if merged.get(k)}
+        if sid and rid == bound_rid:
+            data = post(f"/api/sessions/{quote(sid)}/deploy-now", body)
+        else:
+            data = post(f"/api/runners/{quote(rid)}/deploy", body)
+        return _json(data.get("job") or data)
+    if name == "runner_exec":
+        cmd = str(args.get("command") or "").strip()
+        if not cmd:
+            raise ToolError("command is required.")
+        sid = _current_session_id()
+        bound: dict[str, Any] = {}
+        if sid:
+            try:
+                bt = get(f"/api/sessions/{quote(sid)}/deploy-target")
+                if isinstance(bt.get("deploy_target"), dict):
+                    bound = bt["deploy_target"]
+            except Exception:  # noqa: BLE001
+                bound = {}
+        asked_rid = str(args.get("runner_id") or "").strip()
+        bound_rid = str(bound.get("runner_id") or "").strip()
+        override = bool(args.get("override", False))
+        if bound_rid and asked_rid and asked_rid != bound_rid and not override:
+            raise ToolError(
+                f"This session is bound to runner {bound.get('runner_name') or bound_rid} ({bound_rid}), "
+                f"not {asked_rid}. Ask the user before switching, or pass override=true / update session_deploy_target."
+            )
+        rid = asked_rid or bound_rid
+        if not rid:
+            avail = get("/api/runners").get("runners", [])
+            online = [{"id": r.get("id"), "name": r.get("name"), "os": (r.get("capabilities") or {}).get("os")}
+                      for r in avail if r.get("online")]
+            raise ToolError(
+                "No target runner specified and this session has no bound deploy_target. "
+                f"Please ask the user which machine to run on (online: {_json(online)})."
+            )
+        wait = bool(args.get("wait", True))
+        timeout_s = float(args.get("timeout_s") or 120.0)
+        workdir = str(args.get("workdir") or bound.get("local_path") or "").strip()
+        body: dict[str, Any] = {"command": cmd, "wait": wait, "timeout_s": timeout_s}
+        if workdir:
+            body["workdir"] = workdir
+        req_timeout = max(30.0, timeout_s + 20.0) if wait else 30.0
+        data = post(f"/api/runners/{quote(rid)}/exec", body, timeout=req_timeout)
+        return _json(data.get("job") or data)
+    if name == "runner_job_status":
+        jid = str(args.get("job_id") or "").strip()
+        if not jid:
+            raise ToolError("job_id is required.")
+        data = get(f"/api/runners/jobs/{quote(jid)}")
+        return _json(data)
+    if name == "runner_self_update":
+        rid = str(args.get("runner_id") or "").strip()
+        if not rid:
+            raise ToolError("runner_id is required.")
+        data = post(f"/api/runners/{quote(rid)}/self-update", {})
+        return _json(data.get("job") or data)
     raise KeyError(name)
 
 
