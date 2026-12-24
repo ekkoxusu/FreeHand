@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from freehand import (__version__, a2a, agui, attachments, bot_api, bots, connections, export, items, mcp,
+from freehand import (__version__, a2a, agui, attachments, bot_api, bots, connections, events, export, items, mcp,
                       modelicons, runners, schedules, session, ui, usercommands, workbench)
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.html_preview import HTML_FILES, HTMLPreviews
@@ -285,6 +285,7 @@ class Hub:
         self.scheduler = self.bot_api.scheduler
         self.runners = runners.RunnerManager()
         self.items = items.ItemsService(notify=self._notify_item)
+        self.events = events.EventService(self)
         self._closed = False
 
     def _notify_item(self, bot_id: str, actor: str, item: dict[str, Any], event: str, detail: str) -> None:
@@ -1279,6 +1280,58 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             self.json(unexpected(exc), 500)
 
+    def _events_post(self, url_path: str) -> None:
+        if not self.own_host():
+            self.reply(403, b"Not this server's host.\n", "text/plain; charset=utf-8")
+            return
+        source = url_path[len("/api/events/"):] if url_path.startswith("/api/events/") else ""
+        try:
+            status, payload = self.hub.events.handle(source, self.headers, self._event_body)
+            self.json(payload, status)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _event_body(self) -> dict[str, Any]:
+        raw_type = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None or not raw_len.strip():
+            n = 0
+        else:
+            try:
+                n = int(raw_len.strip())
+            except ValueError:
+                self.close_connection = True
+                raise events.EventError(400, "Invalid Content-Length header.", "bad_request") from None
+            if n < 0:
+                self.close_connection = True
+                raise events.EventError(400, "Invalid Content-Length header.", "bad_request")
+        if n > events.MAX_BODY:
+            self.close_connection = True
+            raise events.EventError(413, f"Request body is too large (limit {events.MAX_BODY // 1024} KB).",
+                                    "too_large")
+        if n == 0:
+            return {}
+        if raw_type != "application/json":
+            self.close_connection = True
+            raise events.EventError(400, "Content-Type must be application/json.", "bad_request")
+        try:
+            raw = self.rfile.read(n)
+        except OSError:
+            self.close_connection = True
+            raise events.EventError(400, "The request body could not be read.", "bad_request") from None
+        if len(raw) != n:
+            self.close_connection = True
+            raise events.EventError(400, "The request body is incomplete.", "bad_request")
+        try:
+            data = json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
+            self.close_connection = True
+            raise events.EventError(400, "The request body is not valid JSON.", "bad_request") from None
+        if not isinstance(data, dict):
+            self.close_connection = True
+            raise events.EventError(400, "The request body must be a JSON object.", "bad_request")
+        return data
+
     def _start_sse(self) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -1316,6 +1369,9 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, body, "image/svg+xml", {"Cache-Control": "max-age=604800",
                                                     "Content-Security-Policy": "sandbox; default-src 'none'; "
                                                                                "style-src 'unsafe-inline'"})
+            return
+        if url.path == "/api/events" or url.path.startswith("/api/events/"):
+            self.json({"error": "Method not allowed. Use POST.", "code": "method_not_allowed"}, 405)
             return
         if url.path == "/" and "token" in query:
             ok = hmac.compare_digest(query["token"].encode(), self.hub.token.encode())
@@ -1686,6 +1742,9 @@ class Handler(BaseHTTPRequestHandler):
         if url_path.startswith("/api/runner-agent/"):
             self._runner_agent_post([p for p in url_path.split("/") if p])
             return
+        if url_path == "/api/events" or url_path.startswith("/api/events/"):
+            self._events_post(url_path)
+            return
         if not self.allowed(changing=True):
             # the body is not read: the connection cannot carry another request, which would start inside it
             self.close_connection = True
@@ -1703,6 +1762,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_PATCH(self) -> None:
         self.hub.active = time.time()
         url_path = urllib.parse.urlsplit(self.path).path
+        if url_path == "/api/events" or url_path.startswith("/api/events/"):
+            self.json({"error": "Method not allowed. Use POST.", "code": "method_not_allowed"}, 405)
+            return
         if not self.allowed(changing=True):
             self.close_connection = True
             self.json({"error": "This request did not come from Freehand's own page.", "code": "forbidden"}, 403)
@@ -1711,6 +1773,20 @@ class Handler(BaseHTTPRequestHandler):
             lambda: self.json(self.patch([p for p in url_path.split("/") if p], self.body())),
             close_on_body_error=True,
         )
+
+    def _events_other_method(self) -> None:
+        self.hub.active = time.time()
+        url_path = urllib.parse.urlsplit(self.path).path
+        if url_path == "/api/events" or url_path.startswith("/api/events/"):
+            self.json({"error": "Method not allowed. Use POST.", "code": "method_not_allowed"}, 405)
+            return
+        self.send_error(501, f"Unsupported method ({self.command!r})")
+
+    def do_PUT(self) -> None:
+        self._events_other_method()
+
+    def do_DELETE(self) -> None:
+        self._events_other_method()
 
     def patch(self, parts: list[str], data: dict[str, Any]) -> dict[str, Any]:
         if len(parts) == 3 and parts[:2] == ["api", "items"]:

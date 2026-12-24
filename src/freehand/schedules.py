@@ -314,6 +314,24 @@ class Scheduler:
         get_schedule(bot_id, name)
         return self._trigger(bot_id, name, float(self.clock()))
 
+    def run_prompt(self, bot_id: str, text: str, *, title: str = "", task: str = "event") -> dict[str, Any]:
+        """Start one turn for a bot outside its schedules (used by event triggers); returns the new session id."""
+        started = float(self.clock())
+        work = bots.workspace(bots.get_bot(bot_id))
+        d = session.create(work, interactive=True, web=True, bot=bot_id)
+        session_id = d.name
+        session.set_title(d, title or f"⚡ {task} · {_shanghai(started).strftime('%Y-%m-%d')}")
+        key = (bot_id, f"{task}:{uuid.uuid4().hex[:8]}")
+        with self.lock:
+            self.running.add(key)
+            self.pending += 1
+            thread = threading.Thread(target=self._run, args=(bot_id, task, started),
+                                      kwargs={"text": str(text or ""), "session_id": session_id, "key": key},
+                                      name="freehand-event", daemon=True)
+            self.threads.append(thread)
+            thread.start()
+            return {"status": "started", "task": task, "time": started, "session_id": session_id}
+
     def _trigger(self, bot_id: str, name: str, now: float) -> dict[str, Any]:
         key = (bot_id, name)
         with self.lock:
@@ -330,30 +348,34 @@ class Scheduler:
             thread.start()
             return {"status": "started", "task": name, "time": now}
 
-    def _run(self, bot_id: str, name: str, started: float) -> None:
-        key = (bot_id, name)
-        status, error, session_id = "ok", "", None
+    def _run(self, bot_id: str, name: str, started: float, *, text: str | None = None,
+             session_id: str | None = None, key: tuple[str, str] | None = None) -> None:
+        key = key or (bot_id, name)
+        status, error = "ok", ""
         try:
-            sched = get_schedule(bot_id, name)
-            text = ""
-            if sched.get("command"):
-                command = sched["command"]
-                body = bots.read_command(bot_id, command)
-                if body is None:
-                    status, error = "failed", f"command file {command!r} was not found"
+            if text is None:
+                sched = get_schedule(bot_id, name)
+                if sched.get("command"):
+                    command = sched["command"]
+                    body = bots.read_command(bot_id, command)
+                    if body is None:
+                        status, error = "failed", f"command file {command!r} was not found"
+                    else:
+                        text = body
                 else:
-                    text = body
-            else:
-                text = str(sched.get("prompt") or "")
+                    text = str(sched.get("prompt") or "")
+                if status == "ok" and not text:
+                    status, error = "failed", "schedule has no prompt or command text"
             if status == "ok" and not text:
-                status, error = "failed", "schedule has no prompt or command text"
+                status, error = "failed", "prompt is empty"
             if status == "ok":
                 work = bots.workspace(bots.get_bot(bot_id))
-                d = session.create(work, interactive=True, web=True, bot=bot_id)
-                session_id = d.name
-                session.set_title(d, f"⏰ {name} · {_shanghai(started).strftime('%Y-%m-%d')}")
+                if not session_id:
+                    d = session.create(work, interactive=True, web=True, bot=bot_id)
+                    session_id = d.name
+                    session.set_title(d, f"⏰ {name} · {_shanghai(started).strftime('%Y-%m-%d')}")
                 try:
-                    result = self.runner(bot_id, session_id, text)
+                    result = self.runner(bot_id, session_id, text or "")
                 except Exception as exc:  # noqa: BLE001
                     status, error = "failed", f"{exc.__class__.__name__}: {exc}"[:500]
                 else:

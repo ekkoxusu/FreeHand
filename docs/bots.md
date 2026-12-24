@@ -120,6 +120,9 @@ manual chat is not queued. On server restart, `queued` messages are re-enqueued 
 
 ## Schedules
 
+Event-triggered entry points (webhook / CI / 云效 / 脚本) that run a schedule or start a bot session through
+`POST /api/events/<source>` are documented in [events.md](events.md).
+
 `bots/<id>/schedules/<name>.json`:
 
 ```json
