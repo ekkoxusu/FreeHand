@@ -417,7 +417,11 @@ numbers and usage totals remain cumulative. `max_cost_usd` still limits the tota
 
 An entry of `mcp_servers` is `{"command": "...", "args": [...], "env": {...}}` for a server started as a process,
 or `{"url": "...", "headers": {...}}` for one over HTTP. `${NAME}` in `env` and `headers` values is read from the
-environment at each call.
+environment at each call. An HTTP server can use OAuth instead of a header: `{"url": "...", "oauth": {"token_file":
+"oauth/<name>.json"}}`. `token_file` is relative to `$FREEHAND_HOME` (or absolute) and is the 0600 token record
+written by `scripts/mcp-oauth-login.py`; an expired token, or one rejected with 401, is refreshed through the
+record's `token_endpoint` and written back atomically. A failed refresh leaves the old file untouched and says to log
+in again.
 
 ## There is no project configuration
 

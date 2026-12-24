@@ -36,7 +36,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from freehand import __version__
+from freehand import __version__, mcp_oauth
 from freehand.runtime import auth, pylaunch
 
 PROTOCOL = "2025-06-18"
@@ -156,21 +156,59 @@ class Stdio:
             self.proc.kill()
 
 
+class _Unauthorized(Exception):
+    def __init__(self, detail: str) -> None:
+        self.detail = detail
+
+
 class Http:
-    """A server at a URL: each message is a POST; its answer is one JSON message, or an event stream of them."""
+    """A server at a URL: each message is a POST; its answer is one JSON message, or an event stream of them.
+    With "oauth": {"token_file": ...} each request carries the stored bearer token; an expired token or a 401
+    refreshes it once and retries."""
 
     def __init__(self, spec: dict[str, Any]) -> None:
         self.url = str(spec["url"])
         value = str if spec.get("_literal") else expand
         self.headers = {str(k): value(v) for k, v in (spec.get("headers") or {}).items()}
+        self.oauth_file: Path | None = None
+        oauth = spec.get("oauth")
+        if oauth is not None:
+            if not isinstance(oauth, dict) or not isinstance(oauth.get("token_file"), str) \
+                    or not oauth["token_file"].strip():
+                raise McpError('the server\'s "oauth" setting must be {"token_file": "oauth/<name>.json"}')
+            self.oauth_file = mcp_oauth.token_path(value(oauth["token_file"].strip()))
         self.session: str | None = None
         self.version: str | None = None
         self.inbox: deque[dict[str, Any]] = deque()
         self.timeout = TIMEOUT_S
 
+    def _token(self, rejected: str | None = None) -> str:
+        assert self.oauth_file is not None
+        try:
+            return mcp_oauth.access_token(self.oauth_file, rejected=rejected)
+        except mcp_oauth.OAuthError as exc:
+            raise McpError(str(exc)) from None
+
     def send(self, message: dict[str, Any]) -> None:
+        token = self._token() if self.oauth_file is not None else None
+        try:
+            self._post(message, token)
+        except _Unauthorized as first:
+            if self.oauth_file is None:
+                raise McpError("the server answered HTTP 401"
+                               + (f": {first.detail}" if first.detail else "")) from None
+            token = self._token(rejected=token)
+            try:
+                self._post(message, token)
+            except _Unauthorized as again:
+                raise McpError("the server answered HTTP 401"
+                               + (f": {again.detail}" if again.detail else "")) from None
+
+    def _post(self, message: dict[str, Any], token: str | None) -> None:
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                    "User-Agent": f"freehand/{__version__}", **self.headers}
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
         if self.session:
             headers["Mcp-Session-Id"] = self.session
         if self.version:
@@ -206,6 +244,8 @@ class Http:
                                "because the configured headers are for this address only. Check the complete "
                                "endpoint with the service provider before changing the server's url") from None
             detail = exc.read().decode("utf-8", "replace")[:500].strip()
+            if exc.code == 401 and self.oauth_file is not None:
+                raise _Unauthorized(detail) from None
             raise McpError(f"the server answered HTTP {exc.code}" + (f": {detail}" if detail else "")) from None
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise McpError(f"could not reach {self.url} ({getattr(exc, 'reason', exc)})") from None

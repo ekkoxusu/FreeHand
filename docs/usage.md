@@ -167,6 +167,14 @@ freehand mcp call files read_file '{"path": "todo.md"}'
 Servers are kept under `mcp_servers` in `~/.freehand/config.json`. `${NAME}` in `--env` and `--header` values is
 read from the environment at each call, so a token does not have to be in the file.
 
+For an OAuth-protected HTTP server, set `"oauth": {"token_file": "oauth/<name>.json"}` in its config entry instead
+of a header. The token record lives under `$FREEHAND_HOME` (file 0600, directory 0700). Log in, or renew a refresh
+token, with `python3 scripts/mcp-oauth-login.py`; open the printed authorization URL yourself (defaults: devops
+portal issuer `https://vpn.meiguanjia.net/devops/api`, resource `https://vpn.meiguanjia.net/devops/api/mcp`, token
+file `oauth/vpn-meiguanjia-net.json`; pass `--issuer`, `--resource`, `--scope`, `--token-file` or `--port` to change
+them). A call with an expired token, or one the server answers 401 to, refreshes it, retries once and writes the new
+tokens back atomically; if the refresh fails the old file is kept and the error says how to log in again.
+
 A session whose first message is sent while servers are set up is told their names and the `tools` and `call`
 commands, nothing more. The model lists a server's tools when it wants them, so no tool description is in the
 context before that, and a session without servers starts as it always did.
