@@ -14,8 +14,6 @@ Whoever can call this API can run commands as you, so three things keep it to th
 """
 from __future__ import annotations
 
-import base64
-import binascii
 import csv
 import io
 import hmac
@@ -39,7 +37,7 @@ from freehand import (__version__, a2a, agui, attachments, bot_api, bots, connec
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.html_preview import HTML_FILES, HTMLPreviews
 from freehand.runtime import auth, providers
-from freehand.runtime.agent import image_mime, plan_signs
+from freehand.runtime.agent import plan_signs
 
 WEB = Path(__file__).resolve().parent / "web"
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",

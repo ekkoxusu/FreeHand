@@ -13,6 +13,9 @@ import { Markdown } from "./Markdown";
 import { JsonRenderCard, LegacyOpenUICard, normalizeCardAction, type CardActionEvent } from "../jsonrender/JsonRenderCard";
 import { Modal } from "./Modal";
 import { ErrorBanner } from "./ui/ErrorBanner";
+import { ChangesRollup } from "./ui/ChangesRollup";
+import { StatBadge } from "./ui/StatBadge";
+import { TurnStatusHeader } from "./ui/TurnStatusHeader";
 import { ChangesModal, ContextModal, ModelPicker, RewindModal } from "./ChatModals";
 import { useI18n } from "../i18n";
 import { UsagePopover, liveParts } from "./usage";
@@ -27,20 +30,24 @@ import {
   appendAssistantDelta,
   appendReasoningDelta,
   appendToolArgs,
+  changeFilesOf,
   closeAssistantStream,
   closeReasoningStream,
   finishLatestToolByName,
   finishToolByCallId,
-  formatDuration,
+  formatTurnDuration,
   groupTurns,
   mapHistory,
+  mapHistoryTurnFacts,
   parseArgs,
   splitSentFiles,
   startToolItem,
+  summarizeTurn,
   withFiles,
   type FileRef,
   type Item,
   type ThinkingSummary,
+  type TurnFacts,
 } from "../chat/timeline";
 import { streamAguiRun, subscribeSessionEvents } from "../chat/stream";
 
@@ -152,7 +159,7 @@ function ThinkingBlock({
   active: boolean;
   showThinking: string;
 }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const live = active || thinking.streaming;
   const [open, setOpen] = useState(() => showThinking === "full" && live);
   const wasLive = useRef(live);
@@ -178,7 +185,15 @@ function ThinkingBlock({
         <span className="reasoning-chevron" aria-hidden="true">
           {open ? "▾" : "▸"}
         </span>
-        <span>{thinking.streaming ? t("Thinking…") : t("Thinking")}</span>
+        <span>
+          {thinking.streaming
+            ? t("Thinking…")
+            : thinking.startedAt != null && thinking.endedAt != null && thinking.endedAt > thinking.startedAt
+              ? t("Thought for {duration}", {
+                  duration: formatTurnDuration(Math.max(1, Math.round(thinking.endedAt - thinking.startedAt)), lang),
+                })
+              : t("Thought")}
+        </span>
       </button>
       <div id={bodyId} className="reasoning-body" hidden={!open}>
         {thinking.segments.map((segment, i) => (
@@ -234,6 +249,9 @@ export function Chat({
 }: Props) {
   const { t, lang } = useI18n();
   const [items, setItems] = useState<Item[]>([]);
+  const itemsRef = useRef<Item[]>([]);
+  const [turnFacts, setTurnFacts] = useState<Record<string, TurnFacts>>({});
+  const [collapsedTurns, setCollapsedTurns] = useState<Record<string, boolean>>({});
   const [state, setState] = useState<any>(null);
   const [ticket, setTicket] = useState("");
   const [ticketExpires, setTicketExpires] = useState(0);
@@ -300,6 +318,9 @@ export function Chat({
   useEffect(() => {
     filesRef.current = files;
   }, [files]);
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
@@ -371,6 +392,22 @@ export function Chat({
     return () => clearTimeout(timer);
   }, [ticket, ticketExpires, sessionId]);
 
+  const applyHistoryFacts = useCallback((history: any[]) => {
+    setTurnFacts(Object.fromEntries(mapHistoryTurnFacts(Array.isArray(history) ? history : [])));
+  }, []);
+
+  const recordTurnEndFacts = useCallback((ev: any) => {
+    const lastUser = [...itemsRef.current].reverse().find((x) => x.kind === "user");
+    if (!lastUser) return;
+    const key = `turn-${lastUser.id}`;
+    const patch: TurnFacts = { status: ev.status, at: Date.now() / 1000 };
+    for (const k of ["elapsed_s", "model_calls", "tool_calls", "bash_calls",
+                     "failed_calls", "interrupted_calls"] as const) {
+      if (ev[k] !== undefined && ev[k] !== null) (patch as any)[k] = ev[k];
+    }
+    setTurnFacts((prev) => ({ ...prev, [key]: { ...(prev[key] || {}), ...patch } }));
+  }, []);
+
   const loadSession = useCallback(
     async (id: string) => {
       setLoading(true);
@@ -384,6 +421,7 @@ export function Chat({
         ticketRef.current = nextTicket;
         setTicketExpires(Date.now() + Number(data.asset_ticket_expires_in || 0) * 1000);
         setItems(mapHistory(Array.isArray(data.history) ? data.history : [], id, nextTicket));
+        applyHistoryFacts(data.history);
         setOlderCursor(data.older || null);
         if (data.state?.busy) setRunning(Boolean(data.state.busy));
         loaded.current = true;
@@ -395,7 +433,7 @@ export function Chat({
         if (sessionId === id) setLoading(false);
       }
     },
-    [sessionId],
+    [sessionId, applyHistoryFacts],
   );
 
   useEffect(() => {
@@ -404,6 +442,8 @@ export function Chat({
     setRunning(false);
     setError("");
     setItems([]);
+    setTurnFacts({});
+    setCollapsedTurns({});
     setState(null);
     setOlderCursor(null);
     setMenuOpen(false);
@@ -516,8 +556,11 @@ export function Chat({
           if (!own) {
             closeText();
             closeReasoning();
-            if (type === "turn_end" && ev.status === "error" && ev.summary) {
-              setItems((prev) => [...prev, { kind: "error", id: `err-${crypto.randomUUID()}`, text: String(ev.summary) }]);
+            if (type === "turn_end") {
+              recordTurnEndFacts(ev);
+              if (ev.status === "error" && ev.summary) {
+                setItems((prev) => [...prev, { kind: "error", id: `err-${crypto.randomUUID()}`, text: String(ev.summary) }]);
+              }
             }
             scheduleReload();
           }
@@ -540,7 +583,7 @@ export function Chat({
         } else if (type === "tool_start" && !own) {
           closeText();
           closeReasoning();
-          const callId = `sse-tool-${++sseToolCount}`;
+          const callId = String(ev.callId || `sse-tool-${++sseToolCount}`);
           setItems((prev) =>
             startToolItem(prev, {
               callId,
@@ -550,13 +593,14 @@ export function Chat({
             }),
           );
         } else if (type === "tool_end" && !own) {
-          setItems((prev) =>
-            finishLatestToolByName(prev, String(ev.name || ""), {
-              output: String(ev.output ?? ""),
-              ok: ev.ok !== false,
-              status: String(ev.status || ""),
-            }),
-          );
+          const result = {
+            output: String(ev.output ?? ""),
+            ok: ev.ok !== false && !ev.interrupted,
+            status: String(ev.status || ""),
+          };
+          setItems((prev) => ev.callId
+            ? finishToolByCallId(prev, String(ev.callId), result)
+            : finishLatestToolByName(prev, String(ev.name || ""), result));
         } else if (type === "external" && !own) {
           scheduleReload(60);
         } else if (type === "changes" && !own) {
@@ -569,7 +613,7 @@ export function Chat({
       clearTimeout(reloadTimer);
       unsubscribe();
     };
-  }, [sessionId, loadSession]);
+  }, [sessionId, loadSession, recordTurnEndFacts]);
 
   const updateSessionState = async (patch: Record<string, any>) => {
     try {
@@ -731,9 +775,14 @@ export function Chat({
             setItems((prev) => finishToolByCallId(prev, ev.toolCallId));
           } else if (type === "TOOL_CALL_RESULT") {
             const output = typeof ev.content === "string" ? ev.content : JSON.stringify(ev.content);
-            setItems((prev) => finishToolByCallId(prev, ev.toolCallId, output));
+            setItems((prev) => finishToolByCallId(prev, ev.toolCallId, {
+              output,
+              ok: ev.ok !== false && !ev.interrupted,
+              status: String(ev.status || ""),
+            }));
           } else if (type === "RUN_ERROR") {
             const msg = String(ev.message || "The run failed.");
+            recordTurnEndFacts({ ...ev, status: "error" });
             setItems((prev) => [...prev, { kind: "error", id: `err-${crypto.randomUUID()}`, text: msg }]);
           }
         },
@@ -755,6 +804,7 @@ export function Chat({
         ticketRef.current = nextTicket;
         setTicketExpires(Date.now() + Number(data.asset_ticket_expires_in || 0) * 1000);
         setItems(mapHistory(Array.isArray(data.history) ? data.history : [], sessionId, nextTicket));
+        applyHistoryFacts(data.history);
         setOlderCursor(data.older || null);
         if (data.state?.title) onTitleChanged?.();
       } catch {
@@ -1441,6 +1491,9 @@ export function Chat({
         <summary>
           <span className="tool-dot">{it.done ? (it.ok === false ? "✕" : "●") : "○"}</span> {summary}
           {it.status ? <span className="muted small"> · {it.status}</span> : null}
+          {it.ok === false ? <StatBadge tone="danger" label={t("Failed tool")} /> : null}
+          {it.done && /interrupted|stopped|killed/i.test(String(it.status || ""))
+            ? <StatBadge tone="warn" label={t("Interrupted")} /> : null}
         </summary>
         {cmd && it.name === "bash" ? <pre className="tool-cmd">$ {String(args?.command || "")}</pre> : null}
         {cmd && it.name !== "bash" ? <pre className="tool-cmd">{typeof cmd === "string" ? cmd : JSON.stringify(args)}</pre> : null}
@@ -1509,12 +1562,8 @@ export function Chat({
       );
     }
     if (it.kind === "changes") {
-      const names = it.files.map((f: any) => (typeof f === "string" ? f : f.path || f.file || JSON.stringify(f)));
       return (
-        <button className="changes-chip" key={it.id} onClick={() => setChangesOpen(true)}>
-          {t("{n} files changed", { n: names.length })} · {names.slice(0, 5).join(", ")}
-          {names.length > 5 ? " …" : ""}
-        </button>
+        <ChangesRollup key={it.id} files={changeFilesOf([it])} onOpen={() => setChangesOpen(true)} />
       );
     }
     if (it.kind === "shell") {
@@ -1533,7 +1582,7 @@ export function Chat({
   };
 
   const busy = running || Boolean(state?.busy);
-  const turns = groupTurns(items);
+  const turns = groupTurns(items, turnFacts);
   const efforts: string[] = Array.isArray(state?.efforts) && state.efforts.length ? state.efforts : ["low", "medium", "high"];
   const queue: any[] = Array.isArray(state?.queued_messages) ? state.queued_messages : [];
   const serviceLabel = state?.service || state?.account || "";
@@ -1785,23 +1834,49 @@ export function Chat({
             </div>
           </div>
         ) : null}
-        {turns.map((turn, index) => (
-          <div className="turn-block" key={turn.key}>
-            {turn.user ? renderUser(turn.user) : null}
-            {turn.thinking ? (
-              <ThinkingBlock
-                thinking={turn.thinking}
-                active={busy && index === turns.length - 1}
-                showThinking={showThinking}
-              />
-            ) : null}
-            {turn.body.map(renderItem)}
-          </div>
-        ))}
-        {busy && !items.some((it) => (it.kind === "assistant" || it.kind === "tool") && "streaming" in it && it.streaming) ? (
+        {turns.map((turn, index) => {
+          const isLast = index === turns.length - 1;
+          const runningSince = state?.since ? Number(state.since) * 1000 : null;
+          const stats = summarizeTurn(turn, {
+            busy,
+            isLast,
+            since: runningSince,
+            now: Date.now(),
+          });
+          const collapsed = Boolean(collapsedTurns[turn.key]);
+          const showHeader = Boolean(turn.thinking || turn.body.length || (busy && isLast));
+          return (
+            <div className="turn-block" key={turn.key}>
+              {turn.user ? renderUser(turn.user) : null}
+              {showHeader ? (
+                <TurnStatusHeader
+                  stats={stats}
+                  expanded={!collapsed}
+                  onToggle={() =>
+                    setCollapsedTurns((prev) => ({ ...prev, [turn.key]: !prev[turn.key] }))
+                  }
+                  runningSince={isLast ? runningSince : null}
+                  stopping={Boolean(state?.stopping)}
+                />
+              ) : null}
+              {!collapsed ? (
+                <>
+                  {turn.thinking ? (
+                    <ThinkingBlock
+                      thinking={turn.thinking}
+                      active={busy && isLast}
+                      showThinking={showThinking}
+                    />
+                  ) : null}
+                  {turn.body.map(renderItem)}
+                </>
+              ) : null}
+            </div>
+          );
+        })}
+        {busy && !turns.length ? (
           <div className="working-line">
             <span className="spinner" /> {state?.stopping ? t("Stopping…") : t("Working")}
-            {state?.since ? ` · ${formatDuration(Date.now() / 1000 - Number(state.since))}` : ""}
           </div>
         ) : null}
         {state?.retry ? (

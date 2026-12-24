@@ -7,9 +7,10 @@ export type Item =
       imageCount?: number;
       queued?: boolean;
       n?: number;
+      at?: number;
     }
-  | { kind: "assistant"; id: string; text: string; streaming?: boolean; cut?: boolean }
-  | { kind: "reasoning"; id: string; text: string; streaming?: boolean }
+  | { kind: "assistant"; id: string; text: string; streaming?: boolean; cut?: boolean; at?: number }
+  | { kind: "reasoning"; id: string; text: string; streaming?: boolean; at?: number; endedAt?: number }
   | {
       kind: "tool";
       id: string;
@@ -21,10 +22,11 @@ export type Item =
       ok?: boolean;
       status?: string;
       done?: boolean;
+      at?: number;
     }
-  | { kind: "error"; id: string; text: string }
-  | { kind: "notice"; id: string; text: string }
-  | { kind: "changes"; id: string; files: any[]; commit?: string; to?: string }
+  | { kind: "error"; id: string; text: string; at?: number }
+  | { kind: "notice"; id: string; text: string; at?: number }
+  | { kind: "changes"; id: string; files: any[]; commit?: string; to?: string; at?: number }
   | { kind: "shell"; id: string; command: string; output: string; rc?: number };
 
 export interface FileRef {
@@ -37,6 +39,21 @@ export interface ThinkingSummary {
   id: string;
   segments: string[];
   streaming: boolean;
+  startedAt?: number;
+  endedAt?: number;
+}
+
+export interface TurnFacts {
+  elapsed_s?: number | null;
+  model_calls?: number | null;
+  tool_calls?: number | null;
+  bash_calls?: number | null;
+  failed_calls?: number | null;
+  interrupted_calls?: number | null;
+  status?: string | null;
+  outcome?: string | null;
+  at?: number | null;
+  startedAt?: number | null;
 }
 
 export interface TimelineTurn {
@@ -44,14 +61,39 @@ export interface TimelineTurn {
   user: Extract<Item, { kind: "user" }> | null;
   thinking: ThinkingSummary | null;
   body: Item[];
+  facts?: TurnFacts | null;
 }
 
-export function groupTurns(items: Item[]): TimelineTurn[] {
+export type TurnStatus = "running" | "completed" | "failed" | "interrupted";
+
+export interface TurnStats {
+  status: TurnStatus;
+  elapsedSeconds: number | null;
+  toolCalls: number;
+  failedCalls: number;
+  interruptedCalls: number;
+  bashCalls: number;
+  modelCalls: number | null;
+  changedFiles: number;
+  added: number;
+  removed: number;
+  source: "journal" | "derived";
+}
+
+export interface ChangeFile {
+  path: string;
+  status: string;
+  added: number;
+  removed: number;
+}
+
+export function groupTurns(items: Item[], facts?: Map<string, TurnFacts> | Record<string, TurnFacts>): TimelineTurn[] {
   const turns: TimelineTurn[] = [];
   let turn: TimelineTurn | null = null;
   for (const it of items) {
     if (it.kind === "user") {
       turn = { key: `turn-${it.id}`, user: it, thinking: null, body: [] };
+      if (it.at !== undefined) turn.facts = { startedAt: it.at };
       turns.push(turn);
       continue;
     }
@@ -60,15 +102,30 @@ export function groupTurns(items: Item[]): TimelineTurn[] {
       turns.push(turn);
     }
     if (it.kind === "reasoning") {
-      if (!turn.thinking) turn.thinking = { id: `think-${turn.key}`, segments: [], streaming: false };
+      if (!turn.thinking) {
+        turn.thinking = { id: `think-${turn.key}`, segments: [], streaming: false };
+        if (it.at !== undefined) turn.thinking.startedAt = it.at;
+      }
       if (it.text) turn.thinking.segments.push(it.text);
       turn.thinking.streaming = turn.thinking.streaming || Boolean(it.streaming);
+      if (it.endedAt !== undefined) turn.thinking.endedAt = it.endedAt;
+      else if (it.at !== undefined) turn.thinking.endedAt = it.at;
     } else {
       turn.body.push(it);
     }
   }
   for (const t of turns) {
     if (t.thinking && !t.thinking.segments.length && !t.thinking.streaming) t.thinking = null;
+    if (t.thinking && t.thinking.startedAt != null &&
+        (t.thinking.endedAt == null || t.thinking.endedAt <= t.thinking.startedAt)) {
+      const nextAt = t.body.find((it) => (it as { at?: number }).at != null) as { at?: number } | undefined;
+      const endedAt = nextAt?.at ?? (facts instanceof Map ? facts.get(t.key)?.at : (facts?.[t.key]?.at));
+      if (endedAt != null && endedAt > t.thinking.startedAt) t.thinking.endedAt = endedAt;
+    }
+    if (facts) {
+      const f = facts instanceof Map ? facts.get(t.key) : facts[t.key];
+      if (f) t.facts = f;
+    }
   }
   return turns;
 }
@@ -179,13 +236,20 @@ export function mapHistory(history: any[], _sessionId: string, _ticket: string, 
         imageCount: Number(h.images || 0),
         queued: Boolean(h.queued),
         n: typeof h.n === "number" ? h.n : undefined,
+        at: finiteOrNull(h.at) ?? undefined,
       });
     } else if (h.type === "shared") {
       items.push({ kind: "notice", id: `${prefix}-shared-${i}`, text: String(h.text || "") });
     } else if (h.type === "assistant") {
-      items.push({ kind: "assistant", id: `${prefix}-assistant-${i}`, text: String(h.text ?? ""), cut: Boolean(h.cut) });
+      items.push({
+        kind: "assistant", id: `${prefix}-assistant-${i}`, text: String(h.text ?? ""),
+        cut: Boolean(h.cut), at: finiteOrNull(h.at) ?? undefined,
+      });
     } else if (h.type === "thought") {
-      items.push({ kind: "reasoning", id: `${prefix}-thought-${i}`, text: String(h.text ?? "") });
+      items.push({
+        kind: "reasoning", id: `${prefix}-thought-${i}`, text: String(h.text ?? ""),
+        at: finiteOrNull(h.at) ?? undefined,
+      });
     } else if (h.type === "finish") {
       if (h.summary) items.push({ kind: "notice", id: `${prefix}-finish-${i}`, text: String(h.summary) });
     } else if (h.type === "render_ui") {
@@ -193,7 +257,7 @@ export function mapHistory(history: any[], _sessionId: string, _ticket: string, 
       items.push({
         kind: "tool",
         id: `${prefix}-ui-${i}`,
-        callId: `${prefix}-ui-${i}`,
+        callId: String(h.callId || `${prefix}-ui-${i}`),
         name: "render_ui",
         argsText: JSON.stringify(args),
         args,
@@ -205,7 +269,7 @@ export function mapHistory(history: any[], _sessionId: string, _ticket: string, 
       items.push({
         kind: "tool",
         id: `${prefix}-tool-${i}`,
-        callId: `${prefix}-tool-${i}`,
+        callId: String(h.callId || `${prefix}-tool-${i}`),
         name: String(h.name || "tool"),
         argsText: JSON.stringify(h.args || {}),
         args: h.args || {},
@@ -213,14 +277,24 @@ export function mapHistory(history: any[], _sessionId: string, _ticket: string, 
         ok: h.ok !== false,
         status: String(h.status || ""),
         done: Boolean(h.done),
+        at: finiteOrNull(h.at) ?? undefined,
       });
     } else if (h.type === "changes") {
       const files = Array.isArray(h.files) ? h.files : [];
-      if (files.length) items.push({ kind: "changes", id: `${prefix}-changes-${i}`, files, commit: h.commit, to: h.to });
+      if (files.length) items.push({
+        kind: "changes", id: `${prefix}-changes-${i}`, files, commit: h.commit, to: h.to,
+        at: finiteOrNull(h.at) ?? undefined,
+      });
     } else if (h.type === "turn_end" && h.status === "error") {
-      items.push({ kind: "error", id: `${prefix}-error-${i}`, text: String(h.summary || "The run failed.") });
+      items.push({
+        kind: "error", id: `${prefix}-error-${i}`,
+        text: String(h.summary || "The run failed."), at: finiteOrNull(h.at) ?? undefined,
+      });
     } else if (h.type === "turn_end" && h.status === "stopped_refusal") {
-      items.push({ kind: "notice", id: `${prefix}-refusal-${i}`, text: "The model refused this request." });
+      items.push({
+        kind: "notice", id: `${prefix}-refusal-${i}`,
+        text: "The model refused this request.", at: finiteOrNull(h.at) ?? undefined,
+      });
     } else if (h.type === "compaction" || h.type === "context_edit") {
       const text = h.note || h.text || "";
       if (text) items.push({ kind: "notice", id: `${prefix}-note-${i}`, text: String(text) });
@@ -238,6 +312,169 @@ export function formatDuration(seconds: number): string {
   return `${s}s`;
 }
 
+/** Orca-style duration wording: "1 分 5 秒" in Chinese, "1m 5s" in English; never NaN/undefined. */
+export function formatTurnDuration(seconds: number | null | undefined, lang: "en" | "zh" = "en"): string {
+  const value = Number(seconds);
+  const s = Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+  const hours = Math.floor(s / 3600);
+  const minutes = Math.floor((s % 3600) / 60);
+  const rest = s % 60;
+  if (lang === "zh") {
+    if (hours) return `${hours} 小时 ${minutes} 分 ${rest} 秒`;
+    if (minutes) return `${minutes} 分 ${rest} 秒`;
+    return `${rest} 秒`;
+  }
+  if (hours) return `${hours}h ${minutes}m ${rest}s`;
+  if (minutes) return `${minutes}m ${rest}s`;
+  return `${rest}s`;
+}
+
+function finiteOrNull(value: unknown): number | null {
+  const n = Number(value);
+  return value !== null && value !== undefined && value !== "" && Number.isFinite(n) ? n : null;
+}
+
+/** Orca 口径: failedCallCount = max(failed 状态数, isError 结果数); interrupted 单列。 */
+export function summarizeToolRuns(items: Item[]): {
+  callCount: number;
+  failedCallCount: number;
+  interruptedCallCount: number;
+  bashCalls: number;
+} {
+  let callCount = 0;
+  let failedStateCount = 0;
+  let errorResultCount = 0;
+  let interruptedCallCount = 0;
+  let bashCalls = 0;
+  for (const it of items) {
+    if (it.kind !== "tool") continue;
+    callCount += 1;
+    if (it.name === "bash") bashCalls += 1;
+    const status = String(it.status || "").toLowerCase();
+    const interrupted = status === "interrupted" || status === "stopped" ||
+      status.includes("interrupted") || status.includes("killed");
+    if (interrupted) interruptedCallCount += 1;
+    if (status === "failed" || status === "error") failedStateCount += 1;
+    if (it.ok === false && !interrupted) errorResultCount += 1;
+  }
+  return {
+    callCount,
+    failedCallCount: Math.max(failedStateCount, errorResultCount),
+    interruptedCallCount,
+    bashCalls,
+  };
+}
+
+/** Per-file +N/-M totals from `changes` items, the same data as /api/sessions/:id/changes and ChangesModal. */
+export function changeFilesOf(items: Item[]): ChangeFile[] {
+  const byPath = new Map<string, ChangeFile>();
+  for (const it of items) {
+    if (it.kind !== "changes" || !Array.isArray(it.files)) continue;
+    for (const raw of it.files) {
+      if (typeof raw === "string") {
+        if (!byPath.has(raw)) byPath.set(raw, { path: raw, status: "modified", added: 0, removed: 0 });
+        continue;
+      }
+      if (!raw || typeof raw !== "object") continue;
+      const path = String(raw.path || raw.file || "");
+      if (!path) continue;
+      byPath.set(path, {
+        path,
+        status: String(raw.status || ""),
+        added: Math.max(0, Number(raw.added) || 0),
+        removed: Math.max(0, Number(raw.deleted ?? raw.removed) || 0),
+      });
+    }
+  }
+  return [...byPath.values()];
+}
+
+export function summarizeChanges(items: Item[]): { files: number; added: number; removed: number } {
+  const list = changeFilesOf(items);
+  return {
+    files: list.length,
+    added: list.reduce((sum, f) => sum + f.added, 0),
+    removed: list.reduce((sum, f) => sum + f.removed, 0),
+  };
+}
+
+/** Turn facts keyed by the groupTurns() key, read from history's turn_end records (journal source of truth). */
+export function mapHistoryTurnFacts(history: any[], prefix = "h"): Map<string, TurnFacts> {
+  const facts = new Map<string, TurnFacts>();
+  let current: string | null = null;
+  history.forEach((h, i) => {
+    if (!h || typeof h !== "object") return;
+    if (h.type === "user") {
+      current = `turn-${prefix}-user-${i}`;
+      facts.set(current, { startedAt: finiteOrNull(h.at) });
+      return;
+    }
+    if (!current) return;
+    const entry = facts.get(current) || {};
+    const at = finiteOrNull(h.at);
+    if (at !== null) entry.at = at;
+    if (h.type === "turn_end") {
+      for (const key of ["elapsed_s", "model_calls", "tool_calls", "bash_calls",
+                         "failed_calls", "interrupted_calls", "status", "outcome"] as const) {
+        const val = h[key];
+        if (val !== undefined && val !== null) (entry as any)[key] = val;
+      }
+    }
+    facts.set(current, entry);
+  });
+  return facts;
+}
+
+function turnStatusOf(facts: TurnFacts | null | undefined, body: Item[], busy: boolean,
+                      isLast: boolean): TurnStatus {
+  const raw = facts?.status ? String(facts.status) : "";
+  if (raw) {
+    if (raw === "replied" || raw === "done" || raw === "completed") return "completed";
+    if (raw === "interrupted" || raw === "cancelled") return "interrupted";
+    if (raw === "running") return "running";
+    return "failed";
+  }
+  if (body.some((it) => it.kind === "error")) return "failed";
+  if (body.some((it) => it.kind === "notice" && /stopped|interrupt|中断/i.test(it.text))) return "interrupted";
+  return busy && isLast ? "running" : "completed";
+}
+
+/** Host-recorded turn facts take precedence; derived counts from items fill in for older sessions. */
+export function summarizeTurn(
+  turn: TimelineTurn,
+  opts: { busy?: boolean; isLast?: boolean; since?: number | null; now?: number } = {},
+): TurnStats {
+  const facts = turn.facts || null;
+  const tools = summarizeToolRuns(turn.body);
+  const changes = summarizeChanges(turn.body);
+  const status = turnStatusOf(facts, turn.body, Boolean(opts.busy), Boolean(opts.isLast));
+  let elapsedSeconds = finiteOrNull(facts?.elapsed_s);
+  if (elapsedSeconds === null && status === "running" && opts.since && opts.now) {
+    elapsedSeconds = Math.max(0, Math.floor((opts.now - Number(opts.since)) / 1000));
+  }
+  if (elapsedSeconds === null && facts?.startedAt != null) {
+    const lastItem = [...turn.body].reverse()
+      .find((it) => (it as { at?: number }).at != null) as { at?: number } | undefined;
+    const observedAt = facts.at ?? lastItem?.at;
+    if (observedAt != null) {
+      elapsedSeconds = Math.max(0, Math.round(Number(observedAt) - Number(facts.startedAt)));
+    }
+  }
+  return {
+    status,
+    elapsedSeconds,
+    toolCalls: finiteOrNull(facts?.tool_calls) ?? tools.callCount,
+    failedCalls: finiteOrNull(facts?.failed_calls) ?? tools.failedCallCount,
+    interruptedCalls: finiteOrNull(facts?.interrupted_calls) ?? tools.interruptedCallCount,
+    bashCalls: finiteOrNull(facts?.bash_calls) ?? tools.bashCalls,
+    modelCalls: finiteOrNull(facts?.model_calls),
+    changedFiles: changes.files,
+    added: changes.added,
+    removed: changes.removed,
+    source: facts && (facts.status || facts.elapsed_s != null || facts.tool_calls != null) ? "journal" : "derived",
+  };
+}
+
 // ---- Shared pure streaming reducers (used by both Session SSE and AG-UI SSE) ----
 
 export function appendAssistantDelta(items: Item[], id: string, delta: string): Item[] {
@@ -253,14 +490,15 @@ export function closeAssistantStream(items: Item[], id: string): Item[] {
 
 export function appendReasoningDelta(items: Item[], id: string, delta: string): Item[] {
   if (!items.some((x) => x.id === id && x.kind === "reasoning")) {
-    return [...items, { kind: "reasoning", id, text: delta, streaming: true }];
+    return [...items, { kind: "reasoning", id, text: delta, streaming: true, at: Date.now() / 1000 }];
   }
   return items.map((x) => (x.id === id && x.kind === "reasoning" ? { ...x, text: x.text + delta } : x));
 }
 
 export function closeReasoningStream(items: Item[], id?: string | null): Item[] {
+  const endedAt = Date.now() / 1000;
   return items.map((x) =>
-    x.kind === "reasoning" && (!id || x.id === id) ? { ...x, streaming: false } : x,
+    x.kind === "reasoning" && (!id || x.id === id) ? { ...x, streaming: false, endedAt } : x,
   );
 }
 
@@ -290,11 +528,22 @@ export function appendToolArgs(items: Item[], callId: string, delta: string): It
   });
 }
 
-export function finishToolByCallId(items: Item[], callId: string, output?: string): Item[] {
+export function finishToolByCallId(
+  items: Item[],
+  callId: string,
+  result?: string | { output?: string; ok?: boolean; status?: string; interrupted?: boolean },
+): Item[] {
+  const patch = typeof result === "string"
+    ? { output: result }
+    : result
+      ? {
+          ...(result.output !== undefined ? { output: result.output } : {}),
+          ...(result.ok !== undefined ? { ok: result.ok } : {}),
+          ...(result.status !== undefined ? { status: result.status } : {}),
+        }
+      : {};
   return items.map((x) =>
-    x.kind === "tool" && x.callId === callId
-      ? { ...x, ...(output !== undefined ? { output } : {}), done: true }
-      : x,
+    x.kind === "tool" && x.callId === callId ? { ...x, ...patch, done: true } : x,
   );
 }
 

@@ -126,7 +126,7 @@ def test_a_session_is_created_run_and_read_back_through_the_api(tmp_path, client
     assert first.startswith("<context>\n<environment>") and first.endswith("make a file")
 
     status, data = client.request(f"/api/sessions/{sid}")
-    assert [e["type"] for e in data["history"]] == ["user", "tool", "assistant", "changes"]
+    assert [e["type"] for e in data["history"]] == ["user", "tool", "assistant", "changes", "turn_end"]
     assert "made.txt" in [f["path"] for f in data["history"][3]["files"]]      # what the turn did to the files
     assert data["history"][1]["output"] == "hi" and data["history"][2]["text"] == "Made **made.txt**."
     times = [e["at"] for e in data["history"][:3]]                  # how long the turn took is read from these

@@ -24,6 +24,8 @@
 | `--glow-end` | `#d97757` | `#d97757` | 品牌暖色渐变终点 |
 | `--danger` | `#dc2626` | `#f87171` | 错误/危险操作；由 `frontend/tests/styles.test.mjs` 锁定 |
 | `--ok` | `#16a34a` | `#4ade80` | 成功状态与 `.ok-banner` / `.ok-inline` |
+| `--diff-added` | `#16a34a` | `#4ade80` | 输出文件/变更文件逐文件 `+added` 行数 |
+| `--diff-removed` | `#dc2626` | `#f87171` | 输出文件/变更文件逐文件 `−deleted` 行数 |
 | `--listening` | `#2563eb`（苍穹蓝） | `#60a5fa`（苍穹蓝） | 麦克风 listening 图标、描边、浅底与脉冲；由 `frontend/tests/styles.test.mjs` 锁定 |
 | `--user-bg` | `#f1f1f3` | `#18181b` | 用户气泡/消息底色 |
 | `--code-bg` | `#f4f4f6` | `#0e0e10` | 代码块底色 |

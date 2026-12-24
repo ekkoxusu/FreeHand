@@ -33,6 +33,33 @@
 - 反例: 在页面里直接拼 `<div className="setting-card">` 且自写 `.setting-label` / `.setting-desc`。
 - 可访问性与响应式: 标题与说明为可读文本；`.setting-card-controls` 使用 `flex-wrap: wrap`，窄屏下控件自动换行不溢出。
 
+### StatBadge
+- path: `frontend/src/components/ui/StatBadge.tsx`
+- export: `StatBadge`
+- props: `label: string`; `tone?: "neutral" | "danger" | "warn" | "ok"`（默认 `"neutral"`）; `title?: string`; `className?: string`
+- 场景: 会话轮次头部的工具次数/失败/中断/文件数徽标，以及工具明细失败提示；统一 `tabular-nums`，避免秒级时钟跳动导致布局抖动。
+- 正例: `<StatBadge tone="danger" label={t("{n} failed", { n: n })} />`。
+- 反例: 在页面内手写 `<span style={{ color: "#dc2626" }}>` 计数标签。
+- 可访问性与响应式: 使用语义色 token（`--danger` / `--live` / `--text-dim`），`shrink-0` 不随长文案截断；窄屏下整行自动换行。
+
+### TurnStatusHeader
+- path: `frontend/src/components/ui/TurnStatusHeader.tsx`
+- export: `TurnStatusHeader`
+- props: `stats: TurnStats`; `expanded: boolean`; `onToggle: () => void`; `runningSince?: number | null`; `stopping?: boolean`
+- 场景: 每轮 turn 头部摘要（运行中「已工作 X 分 Y 秒」/ 完成「工作了 X 分 Y 秒」/「X 后失败」/「X 后中断」）及统计徽标；点击展开/折叠该轮明细。内部调用共享 `useNow(1000, running)` 可见性门控秒时钟，仅本组件每秒刷新，不放大整页重渲染。
+- 正例: `<TurnStatusHeader stats={stats} expanded={!collapsed} onToggle={() => toggle(turn.key)} runningSince={runningSince} />`。
+- 反例: 在 Chat 页面内直接写定时器和 `Date.now()` 状态来驱动整页每秒 re-render。
+- 可访问性与响应式: 按钮有 `aria-expanded`；运行中带 `.spinner`；时长 `tabular-nums`，徽标 `shrink-0`；390px 下摘要与徽标分行不溢出。
+
+### ChangesRollup
+- path: `frontend/src/components/ui/ChangesRollup.tsx`
+- export: `ChangesRollup`
+- props: `files: ChangeFile[]`; `onOpen: () => void`; `maxShown?: number`（默认 5）
+- 场景: 时间线内联展示 `changes` 项逐文件 `+added / −deleted`（与 `ChangesModal` / `/api/sessions/:id/changes` 同源），默认显示前 5 个文件，可展开并打开 Revert/Undo 弹窗。
+- 正例: `<ChangesRollup files={changeFilesOf(turn.body)} onOpen={() => setChangesOpen(true)} />`。
+- 反例: 在消息列表里手写文件增删行表格或直接拼接裸 `<button>`。
+- 可访问性与响应式: 展开按钮有 `aria-expanded` / `aria-label`，增删数字 `aria-hidden` 并配 `.sr-only` 朗读文案；长路径 `text-overflow: ellipsis` + `title`，窄屏不横向溢出。
+
 ## 既有共享组件（不重命名既有导出）
 
 ### Modal
