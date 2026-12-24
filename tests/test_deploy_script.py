@@ -24,6 +24,8 @@ def test_deploy_script_backs_up_excludes_private_state_and_checks_health():
         "scripts/voice-assets.py",
         "app-before-",
         "docker-compose-before-",
+        "Dockerfile-before-",
+        "--exclude=Dockerfile",
         "--exclude=home/",
         "--exclude=backups/",
         "--exclude='.env'",
@@ -38,6 +40,27 @@ def test_deploy_script_backs_up_excludes_private_state_and_checks_health():
     for forbidden in ("FREEHAND_WEB_TOKEN", "printenv", "set -x", "cat .env"):
         assert forbidden not in text, f"deploy script must not reference {forbidden}"
     assert all(len(line) <= 120 for line in text.splitlines())
+
+
+def test_dockerfile_installs_toolchain_and_is_wired_into_deploy():
+    dockerfile = ROOT / "Dockerfile"
+    text = dockerfile.read_text(encoding="utf-8")
+    for needle in (
+        "openjdk-21-jdk",
+        "temurin-8-jdk",
+        "maven",
+        "nodejs",
+        "npm",
+        "postgresql-client",
+        "default-mysql-client",
+        "ripgrep",
+        "jq",
+        "openpyxl",
+        "uv==",
+    ):
+        assert needle in text, f"Dockerfile is missing {needle}"
+    deploy = (ROOT / "scripts" / "deploy-vm118.sh").read_text(encoding="utf-8")
+    assert "$ROOT/Dockerfile" in deploy and "$REMOTE/Dockerfile" in deploy
 
 
 def test_delivery_guard_is_executable_and_never_prints_tokens():

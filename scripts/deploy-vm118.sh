@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Deploy this checkout to vm118 (/home/ubuntu/freehand) without touching home, .env or docker-compose.yml.
-# Builds locally (fetching the voice assets first), backs up the remote app + compose, mirrors the repo into
-# /home/ubuntu/freehand/app, rebuilds the container and verifies local/public health. On failure it restores
-# the backup and rebuilds the previous image. Usage: scripts/deploy-vm118.sh [--check] [--skip-tests]
+# Builds locally (fetching the voice assets first), backs up the remote app + compose + Dockerfile, mirrors
+# the repo into /home/ubuntu/freehand/app, syncs the root Dockerfile, rebuilds the container and verifies
+# local/public health. On failure it restores the backup and rebuilds the previous image.
+# Usage: scripts/deploy-vm118.sh [--check] [--skip-tests]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -47,6 +48,7 @@ for tool in node npm python3 uv rsync curl; do
 done
 say "tools: node $(node --version), npm $(npm --version), uv $(uv --version | awk '{print $2}')"
 
+[[ -f "$ROOT/Dockerfile" ]] || die "root Dockerfile is required"
 remote "test -d '$APP' && test -f '$COMPOSE'" || die "remote layout missing under $REMOTE"
 remote "command -v docker >/dev/null && command -v rsync >/dev/null && command -v curl >/dev/null" \
   || die "remote host is missing docker/rsync/curl"
@@ -97,15 +99,18 @@ say "built bundle: $bundle + $style"
 RSYNC_EXCLUDES=(
   --exclude=.git --exclude=.venv/ --exclude=node_modules/ --exclude=__pycache__/ --exclude='*.pyc'
   --exclude='*.egg-info/' --exclude=.pytest_cache/ --exclude=.DS_Store --exclude=.claude/
-  --exclude=home/ --exclude=backups/ --exclude='.env' --exclude='.env.*'
+  --exclude=home/ --exclude=backups/ --exclude='.env' --exclude='.env.*' --exclude=Dockerfile
   --exclude='*.bak*' --exclude='*.log'
 )
 rsync_cmd=(rsync -az --checksum --omit-dir-times --delete --itemize-changes
   -e "ssh -o BatchMode=yes -o ConnectTimeout=15" "${RSYNC_EXCLUDES[@]}" "$ROOT/" "$HOST:$APP/")
+dockerfile_sync=(rsync -az --checksum --omit-dir-times
+  -e "ssh -o BatchMode=yes -o ConnectTimeout=15" "$ROOT/Dockerfile" "$HOST:$REMOTE/Dockerfile")
 
 if [[ "$MODE" == check ]]; then
-  say "read-only check: rsync dry-run against $HOST:$APP"
+  say "read-only check: rsync dry-run against $HOST:$APP and $HOST:$REMOTE/Dockerfile"
   "${rsync_cmd[@]}" --dry-run --no-times
+  "${dockerfile_sync[@]}" --dry-run --no-times
   local_code="$(remote "curl -sS -m 10 -o /dev/null -w '%{http_code}' '$LOCAL_URL'" 2>/dev/null || true)"
   public_code="$(curl -sS -m 20 -o /dev/null -w '%{http_code}' "$PUBLIC_URL" 2>/dev/null || true)"
   say "current health: local=$local_code public=$public_code; would deploy $bundle"
@@ -115,6 +120,7 @@ fi
 stamp="$(date +%Y%m%d-%H%M%S)"
 backup_app="$BACKUP_DIR/app-before-${LABEL}-${stamp}.tgz"
 backup_compose="$BACKUP_DIR/docker-compose-before-${LABEL}-${stamp}.yml"
+backup_dockerfile="$BACKUP_DIR/Dockerfile-before-${LABEL}-${stamp}"
 BACKUP_DONE=0
 ROLLED_BACK=0
 HEADER="$(mktemp)"
@@ -128,6 +134,7 @@ rollback() {
     printf '[deploy] FAILED (exit %s); restoring app and compose from backup\n' "$code" >&2
     if remote "rm -rf '$APP.rollback-tmp' && mv '$APP' '$APP.rollback-tmp' \
         && tar -C '$REMOTE' -xzf '$backup_app' && cp -p '$backup_compose' '$COMPOSE' \
+        && cp -p '$backup_dockerfile' '$REMOTE/Dockerfile' \
         && rm -rf '$APP.rollback-tmp'"; then
       if remote "cd '$REMOTE' && docker compose build >/dev/null && docker compose up -d"; then
         printf '[deploy] rolled back to pre-deploy app and compose\n' >&2
@@ -141,13 +148,17 @@ rollback() {
 }
 trap rollback EXIT
 
-say "backing up remote app and compose to $BACKUP_DIR"
+say "backing up remote app, compose and Dockerfile to $BACKUP_DIR"
 remote "mkdir -p '$BACKUP_DIR' && tar -C '$REMOTE' -czf '$backup_app' app \
-  && cp -p '$COMPOSE' '$backup_compose'" || die "remote backup failed"
+  && cp -p '$COMPOSE' '$backup_compose' && cp -p '$REMOTE/Dockerfile' '$backup_dockerfile'" \
+  || die "remote backup failed"
 BACKUP_DONE=1
 
 say "syncing repository to $HOST:$APP"
 "${rsync_cmd[@]}" || die "rsync failed"
+
+say "syncing Dockerfile to $HOST:$REMOTE/Dockerfile"
+"${dockerfile_sync[@]}" || die "Dockerfile sync failed"
 
 say "rebuilding and restarting container"
 remote "cd '$REMOTE' && docker compose build && docker compose up -d" || die "docker compose build/up failed"
@@ -181,6 +192,6 @@ for f in "${VOICE_FILES[@]}"; do
 done
 say "public health OK; voice assets 200 with matching Content-Length"
 
-say "deployed $branch @ $commit ($bundle); backups: $backup_app, $backup_compose"
+say "deployed $branch @ $commit ($bundle); backups: $backup_app, $backup_compose, $backup_dockerfile"
 trap - EXIT
 cleanup
