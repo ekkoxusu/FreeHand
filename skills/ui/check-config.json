@@ -110,6 +110,10 @@
     "frontend/src/components/RunnersPanel.tsx": {
       "count": 26,
       "reason": "fork 生产 Remote Runners 面板的既有按钮/输入使用共享 CSS 原语"
+    },
+    "frontend/src/components/ui/ItemsBoard.tsx": {
+      "count": 9,
+      "reason": "共享 Items 任务板组件：筛选/刷新、条目行、状态切换、负责人选择与评论表单使用共享 CSS 原语"
     }
   }
 }

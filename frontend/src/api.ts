@@ -50,6 +50,15 @@ export async function apiPost<T = any>(path: string, body: any = {}): Promise<T>
   return parse(res) as Promise<T>;
 }
 
+export async function apiPatch<T = any>(path: string, body: any = {}): Promise<T> {
+  const res = await fetch(path, {
+    method: "PATCH",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(body),
+  });
+  return parse(res) as Promise<T>;
+}
+
 export async function apiBlob(path: string): Promise<Blob> {
   const res = await fetch(path, { headers: authHeaders() });
   if (!res.ok) {

@@ -70,5 +70,9 @@ def post(path: str, body: dict[str, Any] | None = None, timeout: float = 30.0) -
     return request("POST", path, body or {}, timeout=timeout)
 
 
+def patch(path: str, body: dict[str, Any] | None = None, timeout: float = 30.0) -> Any:
+    return request("PATCH", path, body or {}, timeout=timeout)
+
+
 def quote(value: str) -> str:
     return urllib.parse.quote(str(value), safe="")

@@ -36,6 +36,9 @@ You are {name} (bot id: `{id}`).
 - Talk to other bots with `send_message`, `inbox`, `read_thread`, `reply` and `call_bot`.
 - Manage your own scheduled tasks with `schedule_list`, `schedule_add`, `schedule_remove`, `schedule_toggle`
   and `schedule_run_now` (times are in Asia/Shanghai, UTC+8).
+- Track shared work on the Items board (Items/任务板) with `item_add`, `item_list`, `item_show`, `item_comment`
+  and `item_update`; statuses are `planned`, `in_progress`, `waiting`, `needs_you` (待拍板/Needs you), `done`
+  and `canceled`. Assigning another bot notifies it over A2A without auto-running it.
 - **Primary & Worker Sessions**: Your main conversation with the user is your primary session. Answer quick
   questions directly; for substantive, long-running, or parallel work, delegate it into a dedicated FreeHand
   worker session using `dispatch_session(task, title, cwd, worktree, wait, notify_parent)`. You can monitor

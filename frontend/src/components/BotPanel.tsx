@@ -3,6 +3,7 @@ import { apiGet, apiPost, errorText, readBlobAsDataUrl } from "../api";
 import { useI18n } from "../i18n";
 import { BotAvatar } from "./BotAvatar";
 import { ErrorBanner } from "./ui/ErrorBanner";
+import { ItemsBoard } from "./ui/ItemsBoard";
 
 interface Props {
   botId: string;
@@ -12,7 +13,7 @@ interface Props {
   onDeleted: (id: string) => void;
 }
 
-const TABS = ["general", "soul", "memory", "skills", "schedules", "inbox"];
+const TABS = ["general", "soul", "memory", "skills", "schedules", "inbox", "items"];
 
 function statusLabel(type: string, status: string): string {
   if (status === "queued" || status === "processing") return "Waiting";
@@ -290,7 +291,8 @@ export function BotPanel({ botId, initialTab, onClose, onChanged, onDeleted }: P
             onClick={() => setTab(name)}
           >
             {t(name === "general" ? "General" : name === "soul" ? "SOUL.md" : name === "memory" ? "Memory"
-              : name === "skills" ? "Skills" : name === "schedules" ? "Schedules" : "Inbox")}
+              : name === "skills" ? "Skills" : name === "schedules" ? "Schedules"
+              : name === "items" ? "Items" : "Inbox")}
           </button>
         ))}
       </div>
@@ -560,6 +562,7 @@ export function BotPanel({ botId, initialTab, onClose, onChanged, onDeleted }: P
               ))}
             </div>
           ) : null}
+          {tab === "items" ? <ItemsBoard /> : null}
           {tab === "inbox" ? (
             <div className="bot-inbox">
               <div className="section-head">

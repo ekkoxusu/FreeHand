@@ -33,8 +33,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from freehand import (__version__, a2a, agui, attachments, bot_api, bots, connections, export, mcp, modelicons,
-                      runners, schedules, session, ui, usercommands, workbench)
+from freehand import (__version__, a2a, agui, attachments, bot_api, bots, connections, export, items, mcp,
+                      modelicons, runners, schedules, session, ui, usercommands, workbench)
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.html_preview import HTML_FILES, HTMLPreviews
 from freehand.runtime import auth, providers
@@ -284,7 +284,30 @@ class Hub:
         self.a2a = self.bot_api.a2a
         self.scheduler = self.bot_api.scheduler
         self.runners = runners.RunnerManager()
+        self.items = items.ItemsService(notify=self._notify_item)
         self._closed = False
+
+    def _notify_item(self, bot_id: str, actor: str, item: dict[str, Any], event: str, detail: str) -> None:
+        """Route an item change into another bot's A2A inbox without waking or auto-running it."""
+        sender = None
+        if actor and actor != items.OWNER and bots.find_bot(actor) is not None:
+            sender = actor
+        if not sender or sender == bot_id:
+            candidates = [b["id"] for b in bots.list_bots() if b["id"] != bot_id]
+            sender = "default" if "default" in candidates else (candidates[0] if candidates else None)
+        if not sender:
+            raise RuntimeError(f"no sender bot is available to notify {bot_id!r}")
+        subject = f"Item {item.get('id')} ({item.get('status')}): {item.get('title')}"[:200]
+        lines = [
+            f"[Items/任务板] {item.get('id')} · {item.get('status')} · {event}",
+            f"Title: {item.get('title')}",
+            f"Status: {item.get('status')}",
+            f"Assignee: {item.get('assignee') or '-'}",
+        ]
+        if detail:
+            lines.append(str(detail)[:500])
+        self.a2a.notify_message(sender, bot_id, subject=subject, body="\n".join(lines),
+                                thread_id=f"item-{item.get('id')}")
 
     def bot_settings(self) -> dict[str, Any]:
         return self.bot_api.settings()
@@ -1150,6 +1173,10 @@ class Hub:
             return self.controllers[d.name]
 
 
+def _query_flag(value: Any) -> bool:
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def unexpected(exc: Exception) -> dict[str, Any]:
     """A failure nobody planned for, said as one: what to do first, and the technical detail kept apart for a bug
     report rather than shown as the message."""
@@ -1245,7 +1272,7 @@ class Handler(BaseHTTPRequestHandler):
             self.json({"error": str(exc), "code": exc.code}, exc.status)
         except (ControlError, session.SettingsError) as exc:
             self.json({"error": str(exc), "code": "refused", "detail": getattr(exc, "detail", "")}, 409)
-        except (bots.BotError, schedules.ScheduleError, a2a.A2AError, runners.RunnerError) as exc:
+        except (bots.BotError, schedules.ScheduleError, a2a.A2AError, runners.RunnerError, items.ItemError) as exc:
             self.json({"error": str(exc), "code": "refused"}, int(getattr(exc, "status", 400)))
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -1421,6 +1448,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, payload[0], payload[1])
             else:
                 self.json(payload)
+        elif parts == ["api", "items"]:
+            stale = _query_flag(query.get("stale")) if "stale" in query else None
+            assignee = str(query.get("assignee") or "").strip() or None
+            status = str(query.get("status") or "").strip() or None
+            self.json({"items": hub.items.list(
+                bot=query.get("bot") or None,
+                assignee=assignee,
+                status=status,
+                include_done=_query_flag(query.get("include_done")),
+                all=_query_flag(query.get("all")),
+                stale=stale,
+            )})
+        elif len(parts) == 3 and parts[:2] == ["api", "items"]:
+            self.json({"item": hub.items.get(parts[2], actor=query.get("bot") or None,
+                                             all=_query_flag(query.get("all")))})
         elif len(parts) == 4 and parts[:2] == ["api", "mcp"] and parts[3] == "tools":
             spec = mcp.servers(session.load_settings()).get(parts[2])
             if spec is None:
@@ -1658,6 +1700,31 @@ class Handler(BaseHTTPRequestHandler):
             close_on_body_error=True,
         )
 
+    def do_PATCH(self) -> None:
+        self.hub.active = time.time()
+        url_path = urllib.parse.urlsplit(self.path).path
+        if not self.allowed(changing=True):
+            self.close_connection = True
+            self.json({"error": "This request did not come from Freehand's own page.", "code": "forbidden"}, 403)
+            return
+        self._handle_api(
+            lambda: self.json(self.patch([p for p in url_path.split("/") if p], self.body())),
+            close_on_body_error=True,
+        )
+
+    def patch(self, parts: list[str], data: dict[str, Any]) -> dict[str, Any]:
+        if len(parts) == 3 and parts[:2] == ["api", "items"]:
+            fields: dict[str, Any] = {}
+            for key in ("status", "assignee", "title", "done_means", "ask", "options", "labels", "links",
+                        "session_id", "chat", "run", "worker"):
+                if key in data:
+                    fields[key] = data[key]
+            if "reopen" in data:
+                fields["reopen"] = bool(data["reopen"])
+            actor = str(data.get("actor") or data.get("bot") or items.OWNER)
+            return {"item": self.hub.items.update(parts[2], actor=actor, **fields)}
+        raise ApiError(404, "Not found.")
+
     def post(self, parts: list[str], data: dict[str, Any]) -> dict[str, Any]:
         hub = self.hub
         if parts == ["api", "model-icons"]:          # the brand icons of model names, asked for in one batch
@@ -1745,6 +1812,33 @@ class Handler(BaseHTTPRequestHandler):
             res = hub.bot_api.post(parts, data)
             if res is not None:
                 return res
+        if parts == ["api", "items"]:
+            return {"item": hub.items.add(
+                data.get("title"),
+                data.get("done_means", ""),
+                created_by=data.get("created_by") or items.OWNER,
+                assignee=data.get("assignee"),
+                labels=data.get("labels"),
+                links=data.get("links"),
+                status=data.get("status") if "status" in data else "planned",
+                ask=data.get("ask", ""),
+                options=data.get("options"),
+                session_id=data.get("session_id"),
+                chat=data.get("chat"),
+                run=data.get("run"),
+                worker=data.get("worker"),
+                actor=str(data.get("actor") or data.get("created_by") or items.OWNER),
+            )}
+        if len(parts) == 4 and parts[:2] == ["api", "items"] and parts[3] == "comments":
+            actor = str(data.get("actor") or data.get("author") or items.OWNER)
+            item = hub.items.comment(
+                parts[2],
+                data.get("text"),
+                author=str(data.get("author") or actor),
+                actor=actor,
+                all=_query_flag(data.get("all")),
+            )
+            return {"item": item, "comment": item["comments"][-1]}
         if parts == ["api", "projects"]:
             return {"path": hub.list_project(data.get("path"), not data.get("remove"))}
         if parts == ["api", "settings"]:

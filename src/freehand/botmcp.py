@@ -13,7 +13,7 @@ from typing import Any
 
 from freehand import __version__
 from freehand.runtime import pylaunch
-from freehand.botclient import BotClientError, get, post, quote
+from freehand.botclient import BotClientError, get, patch, post, quote
 
 PROTOCOL = "2025-06-18"
 
@@ -168,6 +168,50 @@ TOOLS: list[dict[str, Any]] = [
     {"name": "runner_self_update",
      "description": "Trigger an online remote runner to download the latest su-runner binary from the control plane, verify SHA-256, replace itself, and restart automatically.",
      "inputSchema": _schema({"runner_id": {"type": "string"}}, ["runner_id"])},
+    {"name": "item_add",
+     "description": "Add an item to the shared Items board (Items/任务板). Give the title and what done means; "
+     "optionally assign another bot (notifies it over A2A without auto-running). Status: planned, "
+     "in_progress, waiting, needs_you (待拍板/Needs you), done, canceled.",
+     "inputSchema": _schema({
+         "title": {"type": "string", "description": "Item title"},
+         "done_means": {"type": "string", "description": "What finished looks like"},
+         "assignee": {"type": "string", "description": "Optional bot id responsible for this item"},
+         "labels": {"type": "array", "items": {"type": "string"}},
+         "links": {"type": "array", "items": {"type": "string"}, "description": "Session id, PR or file path"},
+         "status": {"type": "string", "enum": ["planned", "in_progress", "waiting", "needs_you", "done",
+                                                "canceled"], "default": "planned"}}, ["title", "done_means"])},
+    {"name": "item_list",
+     "description": "List items on the Items board (Items/任务板) that this bot created or is assigned to. "
+     "Use all=true to list every bot's items (routing view). Terminal done/canceled items need include_done=true.",
+     "inputSchema": _schema({
+         "status": {"type": "string", "enum": ["planned", "in_progress", "waiting", "needs_you", "done",
+                                               "canceled"]},
+         "assignee": {"type": "string", "description": "Only items assigned to this bot id"},
+         "all": {"type": "boolean", "default": False},
+         "include_done": {"type": "boolean", "default": False}})},
+    {"name": "item_show",
+     "description": "Show one item from the Items board (Items/任务板): done_means, ask/options, comments.",
+     "inputSchema": _schema({"id": {"type": "string", "description": "Item id, e.g. it-abc123"}}, ["id"])},
+    {"name": "item_comment",
+     "description": "Add a comment to an item visible to this bot; the other involved bot is notified over A2A.",
+     "inputSchema": _schema({"id": {"type": "string"}, "text": {"type": "string"}}, ["id", "text"])},
+    {"name": "item_update",
+     "description": "Update an item on the Items board (Items/任务板). Statuses: planned, in_progress, waiting, "
+     "needs_you (待拍板/Needs you), done, canceled. Moving a done/canceled item back requires reopen to "
+     "planned or in_progress. options replaces the old list ([] clears); omit fields to leave them unchanged.",
+     "inputSchema": _schema({
+         "id": {"type": "string"},
+         "status": {"type": "string", "enum": ["planned", "in_progress", "waiting", "needs_you", "done",
+                                               "canceled"]},
+         "assignee": {"type": "string", "description": "Bot id; empty string clears the assignee"},
+         "title": {"type": "string"},
+         "done_means": {"type": "string"},
+         "ask": {"type": "string", "description": "Question for the owner when needs_you; empty clears"},
+         "options": {"type": "array", "items": {"type": "string"}, "description": "Replaces options; [] clears"},
+         "links": {"type": "array", "items": {"type": "string"}, "description": "Replaces links; [] clears"},
+         "reopen": {"type": "boolean", "default": False,
+                    "description": "Reopen a done/canceled item to planned (or use status planned/in_progress)"}},
+         ["id"])},
 ]
 
 
@@ -193,6 +237,56 @@ def call_tool(name: str, args: dict[str, Any]) -> str:
                       "schedules": [s.get("name") for s in detail.get("schedules", [])],
                       "memory_files": [f["name"] for f in detail.get("memory", [])]})
     bot_id = _identity()
+    if name == "item_add":
+        body: dict[str, Any] = {
+            "title": str(args.get("title") or ""),
+            "done_means": str(args.get("done_means") or ""),
+            "created_by": bot_id,
+            "actor": bot_id,
+        }
+        for key in ("assignee", "status"):
+            if args.get(key) not in (None, ""):
+                body[key] = args[key]
+        for key in ("labels", "links"):
+            if isinstance(args.get(key), list):
+                body[key] = args[key]
+        data = post("/api/items", body)
+        return _json(data.get("item") or data)
+    if name == "item_list":
+        params: dict[str, Any] = {"bot": bot_id}
+        if args.get("status"):
+            params["status"] = str(args["status"])
+        if args.get("assignee"):
+            params["assignee"] = str(args["assignee"])
+        if args.get("all"):
+            params["all"] = True
+        if args.get("include_done"):
+            params["include_done"] = True
+        data = get("/api/items", **params)
+        return _json(data.get("items", []))
+    if name == "item_show":
+        item_id = str(args.get("id") or "").strip()
+        if not item_id:
+            raise ToolError("id is required.")
+        data = get(f"/api/items/{quote(item_id)}", bot=bot_id)
+        return _json(data.get("item") or data)
+    if name == "item_comment":
+        item_id = str(args.get("id") or "").strip()
+        if not item_id:
+            raise ToolError("id is required.")
+        data = post(f"/api/items/{quote(item_id)}/comments",
+                    {"text": str(args.get("text") or ""), "author": bot_id, "actor": bot_id})
+        return _json(data.get("item") or data)
+    if name == "item_update":
+        item_id = str(args.get("id") or "").strip()
+        if not item_id:
+            raise ToolError("id is required.")
+        body = {"actor": bot_id}
+        for key in ("status", "assignee", "title", "done_means", "ask", "options", "links", "reopen"):
+            if key in args:
+                body[key] = args[key]
+        data = patch(f"/api/items/{quote(item_id)}", body)
+        return _json(data.get("item") or data)
     if name == "send_message":
         msg_type = str(args.get("type") or "ask")
         if msg_type not in ("ask", "tell"):

@@ -208,6 +208,41 @@ class A2AService:
             self._push_locked(to, msg["id"])
             return dict(msg)
 
+    def notify_message(self, sender: str, to: str, *, subject: str = "", body: str = "",
+                       thread_id: str | None = None) -> dict[str, Any]:
+        """Deliver a tell into a bot's inbox without queueing, waking or auto-running it."""
+        self._require_bot(sender)
+        self._require_bot(to)
+        if sender == to:
+            raise A2AError("A bot cannot send a message to itself.")
+        with self.lock:
+            trace = self._trace_for_send(sender)
+            if trace["hop"] > self.max_hops:
+                err = A2AError(f"hop limit exceeded ({self.max_hops}): refusing to notify {to!r}.")
+                raise self._reject(sender, "hop", err, to=to, hop=trace["hop"])
+            thread = self._load_thread(thread_id) if thread_id else None
+            if thread_id and thread is None:
+                if not THREAD_ID.fullmatch(str(thread_id)):
+                    raise A2AError("Invalid thread id.")
+                thread = {"thread_id": thread_id, "created": self.clock(), "subject": subject,
+                          "participants": [], "sessions": {}, "messages": []}
+            if thread is None:
+                thread_id = uuid.uuid4().hex
+                thread = {"thread_id": thread_id, "created": self.clock(), "subject": subject,
+                          "participants": [], "sessions": {}, "messages": []}
+            participants = thread.setdefault("participants", [])
+            for who in (sender, to):
+                if who not in participants:
+                    participants.append(who)
+            msg = {"id": uuid.uuid4().hex, "thread_id": thread_id, "from": sender, "to": to, "type": "tell",
+                   "subject": str(subject or ""), "body": str(body or ""), "time": self.clock(),
+                   "trace": trace, "status": "done", "read": False}
+            if not thread.get("subject") and subject:
+                thread["subject"] = str(subject)
+            thread["messages"].append(msg)
+            self._save_thread(thread)
+            return dict(msg)
+
     def inbox(self, bot_id: str, unread_only: bool = False) -> list[dict[str, Any]]:
         with self.lock:
             rows = [dict(msg) for thread in self._all_threads() for msg in thread["messages"]

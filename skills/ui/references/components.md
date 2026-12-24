@@ -15,6 +15,15 @@
 - 反例: `<div className="error-banner" style={{ color: "#dc2626" }}>{error}</div>` 或手写 `✕` 按钮。
 - 可访问性与响应式: 默认 `role="alert"`；关闭按钮是 `type="button"` 且有 `aria-label`；允许通过 `className` 复用 `.chat-error` / `.app-error` / `.bot-panel-error` 的布局覆盖，窄屏下 `.error-banner` 与 `.mini-btn` 自动换行。
 
+### ItemsBoard
+- path: `frontend/src/components/ui/ItemsBoard.tsx`
+- export: `ItemsBoard`
+- props: 无（读取 `/api/items` 与 `/api/bots`，供 BotPanel 的 Items tab 使用）
+- 场景: Items（任务板）列表按状态分组、状态/负责人筛选、显示终态开关、刷新；点击条目复用 `Modal` 打开详情查看 done_means/ask/options、评论历史、状态切换按钮、负责人选择与添加评论表单，操作后保持当前筛选、选择与折叠状态并即时刷新。
+- 正例: `<ItemsBoard />` 放入 `BotPanel` 的 `items` tab；状态徽标复用 `StatBadge`，错误复用 `ErrorBanner`，弹窗复用 `Modal`。
+- 反例: 在 `BotPanel` 内手写列表、筛选控件与自写遮罩弹窗，或绕过 `/api/items` 直接读写条目 JSON。
+- 可访问性与响应式: 条目为原生 `button` 且带 `data-item/data-status`；筛选下拉与评论框有可见 focus-visible 轮廓；空状态用 `.empty-hint`、加载用 `.spinner + muted`、错误用 `ErrorBanner`；`≤600px` 工具栏与行内元信息换行不横向溢出；颜色全部引用既有语义变量。
+
 ### Toggle
 - path: `frontend/src/components/ui/Toggle.tsx`
 - export: `Toggle`
