@@ -14,8 +14,6 @@ Whoever can call this API can run commands as you, so three things keep it to th
 """
 from __future__ import annotations
 
-import base64
-import binascii
 import csv
 import io
 import hmac
@@ -40,13 +38,14 @@ from freehand import (__version__, a2a, agui, attachments, bot_api, bots, connec
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.html_preview import HTML_FILES, HTMLPreviews
 from freehand.runtime import auth, providers
-from freehand.runtime.agent import image_mime, plan_signs
+from freehand.runtime.agent import plan_signs
 
 WEB = Path(__file__).resolve().parent / "web"
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
          ".webp": "image/webp", ".gif": "image/gif", ".ico": "image/x-icon", ".json": "application/json",
+         ".wasm": "application/wasm", ".onnx": "application/octet-stream", ".txt": "text/plain; charset=utf-8",
          ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".map": "application/json"}
 # The built React page in web/ (index.html + assets/). Read once at startup so a page is always paired with the API
 # of the process that served it; missing files fall through to the API 404.
@@ -103,7 +102,8 @@ PAGE_COMMANDS = ("new", "model", "effort", "diff", "undo", "rewind", "context", 
                  "skills", "login", "settings", "help", "pin", "archive")
 SETTINGS = {"show_thinking": (None, "titles", "full", "off"), "web_theme": (None, "system", "light", "dark"),
             "notify": (None, "bell", "system", "off"), "progress_updates": (None, False, True),
-            "next_question": (None, False, True), "ui_tool": (None, False, True)}
+            "next_question": (None, False, True), "ui_tool": (None, False, True),
+            "voice_input": (None, False, True)}
 KEYS = {name: (f"{spec['label']} API key", spec["provider"], spec["api_key_env"])
         for name, spec in session.SERVICES.items() if spec.get("api_key_env")}
 
@@ -1302,7 +1302,8 @@ class Handler(BaseHTTPRequestHandler):
                 if url.path in ("/", "/index.html"):
                     data = themed(data)
                 self.reply(200, data, kind, {
-                    "Content-Security-Policy": "default-src 'self'; script-src 'self'; img-src 'self' data: blob: "
+                    "Content-Security-Policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; "
+                                               "worker-src 'self'; img-src 'self' data: blob: "
                                                # site icons of web links in replies
                                                "https://www.google.com https://*.gstatic.com; "
                                                "style-src 'self' 'unsafe-inline'; connect-src 'self'; "
@@ -1749,7 +1750,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "settings"]:
             key, value = str(data.get("key")), data.get("value")
             if (key not in SETTINGS or value not in SETTINGS[key]
-                    or (key in ("progress_updates", "next_question")
+                    or (key in ("progress_updates", "next_question", "voice_input")
                         and value is not None and type(value) is not bool)):
                 raise ApiError(400, f"{key} cannot be set to that here.")
             if value is None:

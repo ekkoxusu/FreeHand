@@ -433,6 +433,18 @@ def invalid_arguments(name: str | None, args: Any) -> str | None:
     return None
 
 
+def _tool_call_ok(name: str | None, result: str) -> bool:
+    """Whether a tool result succeeded, from the result text alone (the runtime has no UI imports)."""
+    tail = str(result).rsplit("\n", 1)[-1]
+    if name == "bash":
+        return tail.startswith("[exit 0")
+    return not any(mark in str(result) for mark in (
+        "arguments are not valid JSON", "arguments must be a JSON object",
+        "missing or invalid argument(s)", "; nothing was run",
+        "the tool call failed (", "unknown tool ",
+    ))
+
+
 IMAGE_TOKENS_EST = 1500                # a rough per-image figure for the display's estimate (not billed, not sent)
 
 
@@ -808,6 +820,9 @@ class Agent:
         self._cache_t0 = 0.0
         self._last_cache_tokens = 0
         self._keepalive_off = False
+        self._turn_failed_calls = 0                     # failed tool calls in the current turn, for turn_end stats
+        self._turn_interrupted_calls = 0                # tool calls cut short by a stop, for turn_end stats
+        self.last_turn_stats: dict[str, Any] | None = None   # exact facts written to the last turn_end journal
         self.observer: Callable[[str, dict[str, Any]], Any] | None = None   # a display: model calls, tools, edits, logs
         self.pre_bash_hook: Callable[[str], str | None] | None = None
         self.post_bash_hook: Callable[[str, int, float], Any] | None = None
@@ -1885,12 +1900,27 @@ class Agent:
             self.journal("user", text=text, context_only=True)
             self.save_transcript()
 
+    def _turn_counts(self, t0: float, calls_before: int, tools_before: int,
+                     bash_before: int) -> dict[str, Any]:
+        m = self.meta
+        return {"elapsed_s": round(now() - t0, 1), "model_calls": m["model_calls"] - calls_before,
+                "tool_calls": m["tool_calls"] - tools_before, "bash_calls": m["bash_calls"] - bash_before,
+                "failed_calls": self._turn_failed_calls, "interrupted_calls": self._turn_interrupted_calls}
+
     def submit(self, text: str, images: list[dict[str, Any]] | None = None, clear_cancel: bool = True,
-               on_cancel: Callable[[], None] | None = None, *, interactive: bool = True) -> tuple[str, str]:
+               on_cancel: Callable[[], None] | None = None, *, interactive: bool = True,
+               on_finish: Callable[[], None] | None = None) -> tuple[str, str]:
         """Add the person's message (and any images) and run one turn. Returns (status, summary or reply
         text). A turn the person stops is tidied here (*on_cancel*, by default interrupted()) before Cancelled or
         KeyboardInterrupt goes on to the caller."""
         with self._session_lock():
+            t0 = now()
+            calls_before = self.meta["model_calls"]
+            tools_before = self.meta["tool_calls"]
+            bash_before = self.meta["bash_calls"]
+            self._turn_failed_calls = 0
+            self._turn_interrupted_calls = 0
+            self.last_turn_stats = None
             try:
                 self.sync()                 # first, so that a stop before the turn began tidies the session as it is
                 if clear_cancel:
@@ -1909,18 +1939,27 @@ class Agent:
                 # Saved while the lock is still held: once it is free another process may start a turn, and a save
                 # from here after that would put this process's older transcript over that turn's.
                 (on_cancel or self.interrupted)()
+                if on_cancel is None:        # a controller records its own interrupted turn_end after finish()
+                    self.last_turn_stats = self._turn_counts(t0, calls_before, tools_before, bash_before)
+                    self.journal("turn_end", status="interrupted", summary="", **self.last_turn_stats)
                 raise
             self.meta["status"] = "idle" if status in ("replied", "done") else status
             self.meta["finish_summary"] = None if status in ("replied", "done") else summary
-            if status == "error":
-                self.journal("turn_end", status=status, summary=summary)
+            if on_finish is not None:
+                on_finish()                  # e.g. record this turn's file changes before closing the turn
+            self.last_turn_stats = self._turn_counts(t0, calls_before, tools_before, bash_before)
+            self.journal("turn_end", status=status,
+                         summary=summary if status not in ("replied", "done") else "",
+                         **self.last_turn_stats)
             self.save_meta()
             return status, summary
 
     def interrupted(self) -> None:
         """The person stopped the turn. Close tool calls left without a result so the transcript stays valid.
         submit() calls this itself, under the session lock; call it only for a turn that did not go through it."""
-        for call_id in self.provider.open_calls(self.items):
+        open_calls = self.provider.open_calls(self.items)
+        self._turn_interrupted_calls += len(open_calls)
+        for call_id in open_calls:
             self.items.append(self.provider.tool_result(call_id, "[interrupted by the user before this finished]"))
         self.notes.append("[harness] the user interrupted your previous turn.")
         self.journal("interrupt")
@@ -2099,10 +2138,11 @@ class Agent:
                     args, result = {}, f"{name}: arguments are not valid JSON ({exc})"
                 else:
                     result = call.get("invalid") or invalid_arguments(name, args)
+                call_id = str(call.get("call_id") or f"turn{m['turn']}-{k}")
                 m["tool_calls"] += 1
-                self.journal("tool_call", tool=name, args=json.dumps(args, ensure_ascii=False))   # whole: replay and traces need it
+                self.journal("tool_call", tool=name, args=json.dumps(args, ensure_ascii=False), callId=call_id)
                 # output: where a bash command's output is being written, for a display to show it as it comes
-                self.observe("tool_start", name=name, args=args,
+                self.observe("tool_start", name=name, args=args, callId=call_id,
                              output=str(self.out_path(k)) if name == "bash" and result is None else None)
                 if result is None:
                     try:
@@ -2117,8 +2157,10 @@ class Agent:
                     except Exception as exc:  # noqa: BLE001  -- a tool error is the model's to see, not a crash
                         result = f"{name}: the tool call failed ({exc.__class__.__name__}: {exc})"
                         self.journal("tool_error", tool=name, error=result[:3000])
+                if not _tool_call_ok(name, result):
+                    self._turn_failed_calls += 1
                 self.items.append(self.provider.tool_result(call.get("call_id"), result))
-                self.observe("tool_end", name=name, args=args, result=result)
+                self.observe("tool_end", name=name, args=args, callId=call_id, result=result)
             # The next disposable session imports the new tool output too. Keep this estimate out of billing.
             if calls and self.cfg.get("provider") == _providers.COPILOT:
                 self.context_est = m["last_context_tokens"] + _compaction.estimate(self.items[response_start:])

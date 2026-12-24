@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiClientError, apiGet, apiPost, copyText, errorText } from "../api";
 import { useI18n } from "../i18n";
 import { Modal } from "./Modal";
+import { ErrorBanner } from "./ui/ErrorBanner";
 
 export interface RewindHistoryEntry {
   kind: string;
@@ -79,7 +80,7 @@ export function ModelPicker({
           placeholder={t("Search models…")}
           aria-label={t("Search models…")}
         />
-        {error ? <div className="error-banner small">{error}</div> : null}
+        {error ? <ErrorBanner className="small">{error}</ErrorBanner> : null}
         {loading ? <div className="muted small">{t("Loading models…")}</div> : null}
         <div className="model-list">
           {shown.map((m) => (
@@ -134,7 +135,7 @@ export function ContextModal({ sessionId, onClose }: { sessionId: string; onClos
   };
   return (
     <Modal title={t("The model's context")} onClose={onClose} wide>
-      {error ? <div className="error-banner">{error}</div> : null}
+      {error ? <ErrorBanner>{error}</ErrorBanner> : null}
       {!data ? (
         <div className="muted">{t("Loading…")}</div>
       ) : (
@@ -237,7 +238,7 @@ export function ChangesModal({
   };
   return (
     <Modal title={t("Changes")} onClose={onClose} wide>
-      {error ? <div className="error-banner">{error}</div> : null}
+      {error ? <ErrorBanner>{error}</ErrorBanner> : null}
       {!data ? (
         <div className="muted">{t("Loading changes…")}</div>
       ) : data.off ? (
@@ -347,7 +348,7 @@ export function RewindModal({
   const canRevert = Boolean(target && !preview?.off && files.length);
   return (
     <Modal title={t("Go back to an earlier message")} onClose={onClose}>
-      {error ? <div className="error-banner">{error}</div> : null}
+      {error ? <ErrorBanner>{error}</ErrorBanner> : null}
       {!target ? (
         <div className="rewind-list">
           {userItems.length === 0 ? <div className="muted">{t("Nothing to go back to yet")}</div> : null}

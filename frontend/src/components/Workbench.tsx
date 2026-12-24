@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiBlob, apiGet, apiPost, authHeaders, errorText, saveBlob } from "../api";
 import { useI18n } from "../i18n";
 import { Markdown } from "./Markdown";
+import { ErrorBanner } from "./ui/ErrorBanner";
 
 interface Props {
   sessionId: string | null;
@@ -307,14 +308,7 @@ function FilesTab({
 
   return (
     <div className="files-tab">
-      {error ? (
-        <div className="error-banner">
-          {error}
-          <button className="mini-btn" onClick={() => setError("")}>
-            ✕
-          </button>
-        </div>
-      ) : null}
+      {error ? <ErrorBanner onDismiss={() => setError("")}>{error}</ErrorBanner> : null}
       <div className="files-split">
         <div className="files-sidebar">
           <div className="files-toolbar">
@@ -560,7 +554,7 @@ function GitTab({ sessionId, onSessionCreated }: { sessionId: string; onSessionC
   };
   const selectedList = () => [...selected];
 
-  if (error && !summary) return <div className="error-banner">{error}</div>;
+  if (error && !summary) return <ErrorBanner>{error}</ErrorBanner>;
   if (!summary) return <div className="muted">{t("Loading…")}</div>;
   if (!summary.repo) return <div className="empty-hint small">{t("Not a Git repository")}</div>;
 
@@ -607,7 +601,7 @@ function GitTab({ sessionId, onSessionCreated }: { sessionId: string; onSessionC
 
   return (
     <div className="git-tab">
-      {error ? <div className="error-banner">{error}</div> : null}
+      {error ? <ErrorBanner>{error}</ErrorBanner> : null}
       {note ? <pre className="git-output">{note}</pre> : null}
       <div className="git-bar">
         <span className="chip">
@@ -1057,7 +1051,7 @@ function TerminalTab({ sessionId, startCommand }: { sessionId: string; startComm
 
   return (
     <div className="terminal-tab">
-      {error ? <div className="error-banner">{error}</div> : null}
+      {error ? <ErrorBanner>{error}</ErrorBanner> : null}
       <div className="terminal-bar">
         <button className="primary small" onClick={() => void start()}>
           ＋ {t("New terminal")}
@@ -1281,7 +1275,7 @@ function ScriptsTab({ sessionId, onRun }: { sessionId: string; onRun: (command: 
 
   return (
     <div className="scripts-tab">
-      {error ? <div className="error-banner">{error}</div> : null}
+      {error ? <ErrorBanner>{error}</ErrorBanner> : null}
       {note ? <div className="ok-inline">{note}</div> : null}
       <p className="muted small">
         {t("Project scripts are saved with this project and can be run from the terminal. They never call the model.")}

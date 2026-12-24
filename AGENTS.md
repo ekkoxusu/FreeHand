@@ -27,6 +27,13 @@ uv run --no-project --python 3.9 python -I -c \
 When changing `desktop/`, run `python3 ../.github/scripts/npm_audit.py`, `npm run test:build-deps`, and
 `npm run test:updates` inside `desktop/`.
 
+## Su 项目 UI skill（强制）
+
+任何前端/UI 改动（`frontend/src/**/*.tsx`、`frontend/src/styles.css` 或 UI 交互）必须先读
+[`skills/ui/SKILL.md`](skills/ui/SKILL.md) 并按其硬规则执行：先查组件目录、复用共享组件与设计 token、
+补齐交互状态、把可复用组件抽到 `frontend/src/components/ui/` 并回写目录。
+交付前运行 `cd frontend && npm run ui:check`，并按 `skills/ui/references/checklist.md` 做真实页面验收。
+
 ## Layout
 
 - `src/freehand/runtime/`: the agent loop and providers. Standard library only, and it must import on Python 3.9,

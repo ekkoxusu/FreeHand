@@ -135,9 +135,10 @@ def stream_events(hub: Any, body: dict[str, Any]) -> Iterator[dict[str, Any] | N
         text_id: str | None = None
         reasoning_span: str | None = None
         reasoning_msg: str | None = None
-        tool: dict[str, Any] | None = None
+        tools: dict[str, dict[str, Any]] = {}
         error_message: str | None = None
         interrupted = False
+        turn_stats: dict[str, Any] = {}
 
         def end_text() -> list[dict[str, Any]]:
             nonlocal text_id
@@ -198,22 +199,30 @@ def stream_events(hub: Any, body: dict[str, Any]) -> Iterator[dict[str, Any] | N
                     yield e
                 name = str(event.get("name") or "")
                 args = event.get("args") if isinstance(event.get("args"), dict) else {}
-                call_id = uuid.uuid4().hex
-                tool = {"id": call_id, "name": name}
+                call_id = str(event.get("callId") or uuid.uuid4().hex)
+                tools[call_id] = {"id": call_id, "name": name}
                 yield _ev("TOOL_CALL_START", toolCallId=call_id, toolCallName=name)
                 yield _ev("TOOL_CALL_ARGS", toolCallId=call_id, delta=json.dumps(args, ensure_ascii=False))
                 yield _ev("TOOL_CALL_END", toolCallId=call_id)
             elif kind == "tool_end":
                 for e in end_text() + end_reasoning():
                     yield e
+                call_id = str(event.get("callId") or next(reversed(tools), ""))
+                tool = tools.pop(call_id, None)
                 if tool is not None:
+                    was_interrupted = bool(event.get("interrupted")) or event.get("status") == "interrupted"
+                    ok = False if was_interrupted else bool(event.get("ok", True))
+                    status = "interrupted" if was_interrupted else str(event.get("status") or "")
                     yield _ev("TOOL_CALL_RESULT", messageId=uuid.uuid4().hex, toolCallId=tool["id"],
-                              content=str(event.get("output") or ""))
-                    tool = None
+                              content=str(event.get("output") or ""), ok=ok, status=status,
+                              **({"interrupted": True} if was_interrupted else {}))
             elif kind == "turn_end":
                 for e in end_text() + end_reasoning():
                     yield e
                 status = str(event.get("status") or "")
+                turn_stats = {k: event[k] for k in (
+                    "elapsed_s", "model_calls", "tool_calls", "bash_calls", "failed_calls", "interrupted_calls"
+                ) if k in event}
                 if status == "error":
                     error_message = str(event.get("summary") or "The run failed.")
                 elif status == "interrupted":
@@ -222,11 +231,12 @@ def stream_events(hub: Any, body: dict[str, Any]) -> Iterator[dict[str, Any] | N
                 for e in end_text() + end_reasoning():
                     yield e
                 if error_message is not None:
-                    yield _ev("RUN_ERROR", message=error_message, code="agent_error")
+                    yield _ev("RUN_ERROR", message=error_message, code="agent_error", **turn_stats)
                 elif interrupted:
-                    yield _ev("RUN_FINISHED", threadId=thread_id, runId=run_id, outcome={"type": "cancelled"})
+                    yield _ev("RUN_FINISHED", threadId=thread_id, runId=run_id,
+                              outcome={"type": "cancelled"}, **turn_stats)
                 else:
-                    yield _ev("RUN_FINISHED", threadId=thread_id, runId=run_id)
+                    yield _ev("RUN_FINISHED", threadId=thread_id, runId=run_id, **turn_stats)
                 return
     finally:
         with c.lock:

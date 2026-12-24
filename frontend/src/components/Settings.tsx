@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost, errorText } from "../api";
 import { useI18n, type Lang } from "../i18n";
 import { Modal } from "./Modal";
+import { ErrorBanner } from "./ui/ErrorBanner";
+import { SettingCard } from "./ui/SettingCard";
+import { Toggle } from "./ui/Toggle";
 import { SuLogo } from "./SuLogo";
+import { useVoiceModel } from "../voice/VoiceProvider";
 
 interface Props {
   onClose: () => void;
@@ -17,54 +21,6 @@ interface Props {
 type Tab = "general" | "models" | "appearance" | "mcp" | "skills" | "usage" | "workspaces" | "trash" | "about";
 
 const TABS: Tab[] = ["general", "models", "appearance", "mcp", "skills", "usage", "workspaces", "trash", "about"];
-
-function Toggle({
-  checked,
-  onChange,
-  label,
-  disabled,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  label?: string;
-  disabled?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      className={`switch-btn ${checked ? "on" : ""}`}
-      onClick={() => onChange(!checked)}
-    >
-      <span />
-    </button>
-  );
-}
-
-function Card({
-  title,
-  detail,
-  children,
-  className,
-}: {
-  title: ReactNode;
-  detail?: ReactNode;
-  children?: ReactNode;
-  className?: string;
-}) {
-  return (
-    <div className={`setting-card ${className || ""}`}>
-      <div className="setting-card-text">
-        <div className="setting-label">{title}</div>
-        {detail ? <div className="setting-desc">{detail}</div> : null}
-      </div>
-      {children ? <div className="setting-card-controls">{children}</div> : null}
-    </div>
-  );
-}
 
 interface ConnPreset {
   id: string;
@@ -108,6 +64,7 @@ export function SettingsPanel({
   onReplaySplash,
 }: Props) {
   const { t, setLang } = useI18n();
+  const voiceModel = useVoiceModel();
   const [tab, setTab] = useState<Tab>("general");
   const [data, setData] = useState<any>(null);
   const [error, setError] = useState("");
@@ -497,14 +454,7 @@ export function SettingsPanel({
           </button>
         </div>
       </div>
-      {error ? (
-        <div className="error-banner">
-          {error}
-          <button className="mini-btn" onClick={() => setError("")}>
-            ✕
-          </button>
-        </div>
-      ) : null}
+      {error ? <ErrorBanner onDismiss={() => setError("")}>{error}</ErrorBanner> : null}
       <div className="settings-layout">
         <nav className="settings-nav" aria-label={t("Settings sections")}>
           {TABS.map((id) => (
@@ -541,7 +491,7 @@ export function SettingsPanel({
           {tab === "general" ? (
             <>
               <h3>{t("General")}</h3>
-              <Card
+              <SettingCard
                 title={t("Interactive UI cards (render_ui tool)")}
                 detail={t(
                   "Only registered for Web / AG-UI chat sessions. On by default; off, new sessions no longer offer the tool.",
@@ -552,15 +502,15 @@ export function SettingsPanel({
                   onChange={(v) => void saveSetting("ui_tool", v)}
                   label={t("Interactive UI cards (render_ui tool)")}
                 />
-              </Card>
-              <Card title={t("Progress updates")} detail={t("Brief updates before tools, at key findings and when work goes quiet. On by default.")}>
+              </SettingCard>
+              <SettingCard title={t("Progress updates")} detail={t("Brief updates before tools, at key findings and when work goes quiet. On by default.")}>
                 <Toggle
                   checked={values.progress_updates !== false}
                   onChange={(v) => void saveSetting("progress_updates", v)}
                   label={t("Progress updates")}
                 />
-              </Card>
-              <Card
+              </SettingCard>
+              <SettingCard
                 title={t("Next-question suggestions")}
                 detail={t(
                   "A suggested next message after a reply. Tab or → accepts; nothing is sent automatically. Off by default.",
@@ -581,9 +531,22 @@ export function SettingsPanel({
                   }}
                   label={t("Next-question suggestions")}
                 />
-              </Card>
+              </SettingCard>
+              <SettingCard
+                title={t("Voice input")}
+                detail={t("Local speech recognition in this browser. Audio stays on this device.")}
+              >
+                <Toggle
+                  checked={values.voice_input !== false}
+                  onChange={(v) => {
+                    void saveSetting("voice_input", v);
+                    if (v) void voiceModel.ensureReady();
+                  }}
+                  label={t("Voice input")}
+                />
+              </SettingCard>
               <h3>{t("Notifications")}</h3>
-              <Card
+              <SettingCard
                 title={t("Notify when a reply is ready")}
                 detail={t("A notification, while you are in another window or conversation")}
               >
@@ -596,9 +559,9 @@ export function SettingsPanel({
                   <option value="bell">{t("Bell")}</option>
                   <option value="off">{t("Off")}</option>
                 </select>
-              </Card>
+              </SettingCard>
               <h3>{t("Editor")}</h3>
-              <Card title={t("Open files in")} detail={t("The editor that Open in editor uses")}>
+              <SettingCard title={t("Open files in")} detail={t("The editor that Open in editor uses")}>
                 <select
                   aria-label={t("Open files in")}
                   defaultValue={localStorage.getItem("freehand.editor") || "code"}
@@ -612,7 +575,7 @@ export function SettingsPanel({
                   <option value="windsurf">Windsurf</option>
                   <option value="zed">Zed</option>
                 </select>
-              </Card>
+              </SettingCard>
               <h3>{t("Keys and commands")}</h3>
               <div className="settings-info">
                 <div><kbd>Enter</kbd> · {t("send; while working, steer")}</div>
@@ -629,7 +592,7 @@ export function SettingsPanel({
           {tab === "appearance" ? (
             <>
               <h3>{t("Appearance & interaction")}</h3>
-              <Card title={t("Theme")} detail={t("Theme, type and language.")}>
+              <SettingCard title={t("Theme")} detail={t("Theme, type and language.")}>
                 <select
                   aria-label={t("Theme")}
                   value={themeValue}
@@ -639,8 +602,8 @@ export function SettingsPanel({
                   <option value="light">{t("Light")}</option>
                   <option value="system">{t("System")}</option>
                 </select>
-              </Card>
-              <Card title={t("Language")}>
+              </SettingCard>
+              <SettingCard title={t("Language")}>
                 <select
                   aria-label={t("Language")}
                   value={lang}
@@ -654,8 +617,8 @@ export function SettingsPanel({
                   <option value="en">English</option>
                   <option value="zh">简体中文</option>
                 </select>
-              </Card>
-              <Card title={t("Show thinking")} detail={t("Reasoning summary display.")}>
+              </SettingCard>
+              <SettingCard title={t("Show thinking")} detail={t("Reasoning summary display.")}>
                 <select
                   aria-label={t("Show thinking")}
                   value={values.show_thinking || "full"}
@@ -665,7 +628,7 @@ export function SettingsPanel({
                   <option value="full">{t("Full")}</option>
                   <option value="off">{t("Off")}</option>
                 </select>
-              </Card>
+              </SettingCard>
             </>
           ) : null}
 
@@ -684,7 +647,7 @@ export function SettingsPanel({
               </div>
 
               <h3>{t("Sign in")}</h3>
-              <Card
+              <SettingCard
                 title="ChatGPT"
                 detail={
                   data?.credentials?.find((c: any) => c.id === "chatgpt")?.present
@@ -701,7 +664,7 @@ export function SettingsPanel({
                     {t("Sign in with ChatGPT")}
                   </button>
                 )}
-              </Card>
+              </SettingCard>
               {signinUrl ? (
                 <div className="settings-info">
                   <b>{t("Finish signing in in your browser")}</b>
@@ -718,7 +681,7 @@ export function SettingsPanel({
                   </button>
                 </div>
               ) : null}
-              <Card
+              <SettingCard
                 title="GitHub Copilot"
                 detail={
                   data?.credentials?.find((c: any) => c.id === "copilot")?.present
@@ -735,7 +698,7 @@ export function SettingsPanel({
                     {t("Sign in with GitHub")}
                   </button>
                 )}
-              </Card>
+              </SettingCard>
 
               <h3>{t("API keys")}</h3>
               <div className="credentials-table">
@@ -1040,14 +1003,14 @@ export function SettingsPanel({
               {data?.mcp?.length ? (
                 data.mcp.map((server: any) => (
                   <div className="mcp-row" key={server.name}>
-                    <Card title={server.name} detail={<span className="mono small">{server.target}</span>}>
+                    <SettingCard title={server.name} detail={<span className="mono small">{server.target}</span>}>
                       <button className="ghost small" onClick={() => void checkMcp(server.name)}>
                         {t("Check")}
                       </button>
                       <button className="ghost small danger-text" onClick={() => void removeMcp(server.name)}>
                         {t("Remove")}
                       </button>
-                    </Card>
+                    </SettingCard>
                     {mcpTools[server.name] ? <pre className="mcp-tools">{mcpTools[server.name]}</pre> : null}
                   </div>
                 ))
@@ -1259,11 +1222,11 @@ function SkillsTab({ data, onNote, onError }: { data: any; onNote: (s: string) =
         <>
           <div className="muted small">{t("From this project")}</div>
           {project.map((s: any) => (
-            <Card key={s.path || s.name} title={s.name} detail={s.description || s.path} />
+            <SettingCard key={s.path || s.name} title={s.name} detail={s.description || s.path} />
           ))}
         </>
       ) : null}
-      <Card
+      <SettingCard
         title="AGENTS.md"
         detail={
           data?.instructions
@@ -1336,7 +1299,7 @@ function UsageTab() {
   return (
     <>
       <h3>{t("Usage & activity")}</h3>
-      {error ? <div className="error-banner">{error}</div> : null}
+      {error ? <ErrorBanner>{error}</ErrorBanner> : null}
       {!data ? (
         <div className="muted">{t("Loading…")}</div>
       ) : (
@@ -1405,7 +1368,7 @@ function WorkspacesTab({ onError }: { onError: (s: string) => void }) {
         <div className="muted small">{t("No managed workspaces yet.")}</div>
       ) : (
         data.items.map((item: any) => (
-          <Card
+          <SettingCard
             key={item.id}
             title={item.id}
             detail={
@@ -1420,7 +1383,7 @@ function WorkspacesTab({ onError }: { onError: (s: string) => void }) {
             <button className="ghost small danger-text" onClick={() => void cleanup(item.id)}>
               {t("Delete")}
             </button>
-          </Card>
+          </SettingCard>
         ))
       )}
     </>
@@ -1469,14 +1432,14 @@ function TrashTab({ onError, onChanged }: { onError: (s: string) => void; onChan
         <div className="muted small">{t("Trash is empty.")}</div>
       ) : (
         items.map((item) => (
-          <Card key={item.id} title={item.title || item.id} detail={<span className="mono small">{item.cwd || ""}</span>}>
+          <SettingCard key={item.id} title={item.title || item.id} detail={<span className="mono small">{item.cwd || ""}</span>}>
             <button className="ghost small" onClick={() => void restore(item.id)}>
               {t("Restore")}
             </button>
             <button className="ghost small danger-text" onClick={() => void purge(item.id)}>
               {t("Delete permanently…")}
             </button>
-          </Card>
+          </SettingCard>
         ))
       )}
     </>
@@ -1538,12 +1501,12 @@ function AboutTab({
         <div className="muted small">{t("Loading…")}</div>
       )}
       {health && !health.config_ok ? (
-        <div className="error-banner">
+        <ErrorBanner>
           {health.config_error}
           <button className="ghost small" onClick={() => void repair()}>
             {t("Back up and reset invalid configuration")}
           </button>
-        </div>
+        </ErrorBanner>
       ) : null}
       {health ? (
         <button
@@ -1556,16 +1519,16 @@ function AboutTab({
       <h3>{t("Where things are")}</h3>
       {data?.paths ? (
         <>
-          <Card title={t("Configuration")} detail={<span className="mono small">{data.paths.config}</span>}>
+          <SettingCard title={t("Configuration")} detail={<span className="mono small">{data.paths.config}</span>}>
             <button className="ghost small" onClick={() => onCopy(data.paths.config)}>
               {t("Copy path")}
             </button>
-          </Card>
-          <Card title={t("Session data")} detail={<span className="mono small">{data.paths.sessions}</span>}>
+          </SettingCard>
+          <SettingCard title={t("Session data")} detail={<span className="mono small">{data.paths.sessions}</span>}>
             <button className="ghost small" onClick={() => onCopy(data.paths.sessions)}>
               {t("Copy path")}
             </button>
-          </Card>
+          </SettingCard>
         </>
       ) : null}
       <p className="muted small">

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   apiBlob,
   apiGet,
@@ -12,10 +12,17 @@ import {
 import { Markdown } from "./Markdown";
 import { JsonRenderCard, LegacyOpenUICard, normalizeCardAction, type CardActionEvent } from "../jsonrender/JsonRenderCard";
 import { Modal } from "./Modal";
+import { ErrorBanner } from "./ui/ErrorBanner";
+import { ChangesRollup } from "./ui/ChangesRollup";
+import { StatBadge } from "./ui/StatBadge";
+import { TurnStatusHeader } from "./ui/TurnStatusHeader";
 import { ChangesModal, ContextModal, ModelPicker, RewindModal } from "./ChatModals";
 import { useI18n } from "../i18n";
 import { UsagePopover, liveParts } from "./usage";
-import { useDictation } from "./dictation";
+import { useVoiceCapture } from "../voice/useVoiceCapture";
+import { useVoiceModel } from "../voice/VoiceProvider";
+import { voiceSupported } from "../voice/engine";
+import { composeDictation } from "../voice/transcript";
 import { BotAvatar } from "./BotAvatar";
 import {
   IMAGE_ONLY_TEXT,
@@ -23,18 +30,24 @@ import {
   appendAssistantDelta,
   appendReasoningDelta,
   appendToolArgs,
+  changeFilesOf,
   closeAssistantStream,
   closeReasoningStream,
   finishLatestToolByName,
   finishToolByCallId,
-  formatDuration,
+  formatTurnDuration,
+  groupTurns,
   mapHistory,
+  mapHistoryTurnFacts,
   parseArgs,
   splitSentFiles,
   startToolItem,
+  summarizeTurn,
   withFiles,
   type FileRef,
   type Item,
+  type ThinkingSummary,
+  type TurnFacts,
 } from "../chat/timeline";
 import { streamAguiRun, subscribeSessionEvents } from "../chat/stream";
 
@@ -146,21 +159,6 @@ function EffortGauge({ frac }: { frac: number | null }) {
   );
 }
 
-function ShieldIcon() {
-  return (
-    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-      <path
-        d="M8 1.6 13 3.5v4.1c0 3.3-2.1 5.8-5 6.9-2.9-1.1-5-3.6-5-6.9V3.5Z"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinejoin="round"
-      />
-      <path d="m5.7 8 1.6 1.6 3-3.1" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"
-        strokeLinejoin="round" />
-    </svg>
-  );
-}
 
 function MicIcon() {
   return (
@@ -192,6 +190,65 @@ function StopIcon() {
     <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
       <rect x="5" y="5" width="10" height="10" rx="1.8" fill="currentColor" />
     </svg>
+  );
+}
+
+function ThinkingBlock({
+  thinking,
+  active,
+  showThinking,
+}: {
+  thinking: ThinkingSummary;
+  active: boolean;
+  showThinking: string;
+}) {
+  const { t, lang } = useI18n();
+  const live = active || thinking.streaming;
+  const [open, setOpen] = useState(() => showThinking === "full" && live);
+  const wasLive = useRef(live);
+  const bodyId = useId();
+  useEffect(() => {
+    if (!wasLive.current && live) {
+      if (showThinking === "full") setOpen(true);
+    } else if (wasLive.current && !live) {
+      setOpen(false);
+    }
+    wasLive.current = live;
+  }, [live, showThinking]);
+  if (showThinking === "off") return null;
+  return (
+    <section className="reasoning">
+      <button
+        type="button"
+        className="reasoning-toggle"
+        aria-expanded={open}
+        aria-controls={bodyId}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="reasoning-chevron" aria-hidden="true">
+          {open ? "▾" : "▸"}
+        </span>
+        <span>
+          {thinking.streaming
+            ? t("Thinking…")
+            : thinking.startedAt != null && thinking.endedAt != null && thinking.endedAt > thinking.startedAt
+              ? t("Thought for {duration}", {
+                  duration: formatTurnDuration(Math.max(1, Math.round(thinking.endedAt - thinking.startedAt)), lang),
+                })
+              : t("Thought")}
+        </span>
+      </button>
+      <div id={bodyId} className="reasoning-body" hidden={!open}>
+        {thinking.segments.map((segment, i) => (
+          <pre className="reasoning-step" key={i}>
+            {segment}
+          </pre>
+        ))}
+        {thinking.streaming && !thinking.segments.length ? (
+          <span className="muted small">{t("Thinking…")}</span>
+        ) : null}
+      </div>
+    </section>
   );
 }
 
@@ -236,6 +293,9 @@ export function Chat({
 }: Props) {
   const { t, lang } = useI18n();
   const [items, setItems] = useState<Item[]>([]);
+  const itemsRef = useRef<Item[]>([]);
+  const [turnFacts, setTurnFacts] = useState<Record<string, TurnFacts>>({});
+  const [collapsedTurns, setCollapsedTurns] = useState<Record<string, boolean>>({});
   const [state, setState] = useState<any>(null);
   const [ticket, setTicket] = useState("");
   const [ticketExpires, setTicketExpires] = useState(0);
@@ -317,6 +377,9 @@ export function Chat({
     filesRef.current = files;
   }, [files]);
   useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
+  useEffect(() => {
     stateRef.current = state;
   }, [state]);
   useEffect(() => {
@@ -337,14 +400,16 @@ export function Chat({
   }, [draft]);
 
   // Dictation rebuilds the tail of the draft as the recognizer hears more, on top of the text it began with.
+  const voiceModel = useVoiceModel();
+  const voiceEnabled = settingsValues?.voice_input !== false;
+  const [voiceSupportedState] = useState(() => voiceSupported());
   const heardBaseRef = useRef("");
   const cancelDictationRef = useRef<() => void>(() => {});
-  const dictation = useDictation(
-    lang,
+  const dictation = useVoiceCapture(
     t,
     (heard) => {
       const base = heardBaseRef.current;
-      setDraft(base + (base && heard && !/\s$/.test(base) ? " " : "") + heard);
+      setDraft(composeDictation(base, heard));
       setHistoryNav((prev) => ({ ...prev, at: -1 }));
       cancelSuggestion();
     },
@@ -353,6 +418,9 @@ export function Chat({
   useEffect(() => {
     cancelDictationRef.current = dictation.cancel;
   }, [dictation.cancel]);
+  useEffect(() => {
+    if (!voiceEnabled) dictation.cancel();
+  }, [voiceEnabled, dictation.cancel]);
 
   useEffect(() => {
     if (settingsValues?.show_thinking) setShowThinking(settingsValues.show_thinking);
@@ -382,6 +450,22 @@ export function Chat({
     return () => clearTimeout(timer);
   }, [ticket, ticketExpires, sessionId]);
 
+  const applyHistoryFacts = useCallback((history: any[]) => {
+    setTurnFacts(Object.fromEntries(mapHistoryTurnFacts(Array.isArray(history) ? history : [])));
+  }, []);
+
+  const recordTurnEndFacts = useCallback((ev: any) => {
+    const lastUser = [...itemsRef.current].reverse().find((x) => x.kind === "user");
+    if (!lastUser) return;
+    const key = `turn-${lastUser.id}`;
+    const patch: TurnFacts = { status: ev.status, at: Date.now() / 1000 };
+    for (const k of ["elapsed_s", "model_calls", "tool_calls", "bash_calls",
+                     "failed_calls", "interrupted_calls"] as const) {
+      if (ev[k] !== undefined && ev[k] !== null) (patch as any)[k] = ev[k];
+    }
+    setTurnFacts((prev) => ({ ...prev, [key]: { ...(prev[key] || {}), ...patch } }));
+  }, []);
+
   const loadSession = useCallback(
     async (id: string) => {
       setLoading(true);
@@ -395,6 +479,7 @@ export function Chat({
         ticketRef.current = nextTicket;
         setTicketExpires(Date.now() + Number(data.asset_ticket_expires_in || 0) * 1000);
         setItems(mapHistory(Array.isArray(data.history) ? data.history : [], id, nextTicket));
+        applyHistoryFacts(data.history);
         setOlderCursor(data.older || null);
         if (data.state?.busy) setRunning(Boolean(data.state.busy));
         loaded.current = true;
@@ -406,7 +491,7 @@ export function Chat({
         if (sessionId === id) setLoading(false);
       }
     },
-    [sessionId],
+    [sessionId, applyHistoryFacts],
   );
 
   useEffect(() => {
@@ -415,6 +500,8 @@ export function Chat({
     setRunning(false);
     setError("");
     setItems([]);
+    setTurnFacts({});
+    setCollapsedTurns({});
     setState(null);
     setOlderCursor(null);
     setMenuOpen(false);
@@ -527,8 +614,11 @@ export function Chat({
           if (!own) {
             closeText();
             closeReasoning();
-            if (type === "turn_end" && ev.status === "error" && ev.summary) {
-              setItems((prev) => [...prev, { kind: "error", id: `err-${crypto.randomUUID()}`, text: String(ev.summary) }]);
+            if (type === "turn_end") {
+              recordTurnEndFacts(ev);
+              if (ev.status === "error" && ev.summary) {
+                setItems((prev) => [...prev, { kind: "error", id: `err-${crypto.randomUUID()}`, text: String(ev.summary) }]);
+              }
             }
             scheduleReload();
           }
@@ -551,7 +641,7 @@ export function Chat({
         } else if (type === "tool_start" && !own) {
           closeText();
           closeReasoning();
-          const callId = `sse-tool-${++sseToolCount}`;
+          const callId = String(ev.callId || `sse-tool-${++sseToolCount}`);
           setItems((prev) =>
             startToolItem(prev, {
               callId,
@@ -561,13 +651,14 @@ export function Chat({
             }),
           );
         } else if (type === "tool_end" && !own) {
-          setItems((prev) =>
-            finishLatestToolByName(prev, String(ev.name || ""), {
-              output: String(ev.output ?? ""),
-              ok: ev.ok !== false,
-              status: String(ev.status || ""),
-            }),
-          );
+          const result = {
+            output: String(ev.output ?? ""),
+            ok: ev.ok !== false && !ev.interrupted,
+            status: String(ev.status || ""),
+          };
+          setItems((prev) => ev.callId
+            ? finishToolByCallId(prev, String(ev.callId), result)
+            : finishLatestToolByName(prev, String(ev.name || ""), result));
         } else if (type === "external" && !own) {
           scheduleReload(60);
         } else if (type === "changes" && !own) {
@@ -580,7 +671,7 @@ export function Chat({
       clearTimeout(reloadTimer);
       unsubscribe();
     };
-  }, [sessionId, loadSession]);
+  }, [sessionId, loadSession, recordTurnEndFacts]);
 
   const updateSessionState = async (patch: Record<string, any>) => {
     try {
@@ -712,7 +803,7 @@ export function Chat({
           const type = ev.type;
           if (type === "TEXT_MESSAGE_START") {
             openTextId = ev.messageId;
-            setItems((prev) => appendAssistantDelta(prev, ev.messageId, ""));
+            setItems((prev) => closeReasoningStream(appendAssistantDelta(prev, ev.messageId, "")));
           } else if (type === "TEXT_MESSAGE_CONTENT") {
             const id = ev.messageId || openTextId;
             if (!id) return;
@@ -733,16 +824,23 @@ export function Chat({
             setItems((prev) => closeReasoningStream(prev));
             if (type === "REASONING_END") openReasoningId = null;
           } else if (type === "TOOL_CALL_START") {
-            setItems((prev) => startToolItem(prev, { callId: ev.toolCallId, name: String(ev.toolCallName || "tool") }));
+            setItems((prev) =>
+              closeReasoningStream(startToolItem(prev, { callId: ev.toolCallId, name: String(ev.toolCallName || "tool") })),
+            );
           } else if (type === "TOOL_CALL_ARGS") {
             setItems((prev) => appendToolArgs(prev, ev.toolCallId, String(ev.delta || "")));
           } else if (type === "TOOL_CALL_END") {
             setItems((prev) => finishToolByCallId(prev, ev.toolCallId));
           } else if (type === "TOOL_CALL_RESULT") {
             const output = typeof ev.content === "string" ? ev.content : JSON.stringify(ev.content);
-            setItems((prev) => finishToolByCallId(prev, ev.toolCallId, output));
+            setItems((prev) => finishToolByCallId(prev, ev.toolCallId, {
+              output,
+              ok: ev.ok !== false && !ev.interrupted,
+              status: String(ev.status || ""),
+            }));
           } else if (type === "RUN_ERROR") {
             const msg = String(ev.message || "The run failed.");
+            recordTurnEndFacts({ ...ev, status: "error" });
             setItems((prev) => [...prev, { kind: "error", id: `err-${crypto.randomUUID()}`, text: msg }]);
           }
         },
@@ -764,6 +862,7 @@ export function Chat({
         ticketRef.current = nextTicket;
         setTicketExpires(Date.now() + Number(data.asset_ticket_expires_in || 0) * 1000);
         setItems(mapHistory(Array.isArray(data.history) ? data.history : [], sessionId, nextTicket));
+        applyHistoryFacts(data.history);
         setOlderCursor(data.older || null);
         if (data.state?.title) onTitleChanged?.();
       } catch {
@@ -1585,6 +1684,9 @@ export function Chat({
         <summary>
           <span className="tool-dot">{it.done ? (it.ok === false ? "✕" : "●") : "○"}</span> {summary}
           {it.status ? <span className="muted small"> · {it.status}</span> : null}
+          {it.ok === false ? <StatBadge tone="danger" label={t("Failed tool")} /> : null}
+          {it.done && /interrupted|stopped|killed/i.test(String(it.status || ""))
+            ? <StatBadge tone="warn" label={t("Interrupted")} /> : null}
         </summary>
         {cmd && it.name === "bash" ? <pre className="tool-cmd">$ {String(args?.command || "")}</pre> : null}
         {cmd && it.name !== "bash" ? <pre className="tool-cmd">{typeof cmd === "string" ? cmd : JSON.stringify(args)}</pre> : null}
@@ -1664,18 +1766,6 @@ export function Chat({
         </div>
       );
     }
-    if (it.kind === "reasoning") {
-      if (showThinking === "off") return null;
-      return (
-        <details className="reasoning" key={it.id} open={showThinking === "full" && !it.streaming}>
-          <summary>
-            {t("Thinking")}
-            {it.streaming ? ` · ${t("running…")}` : ""}
-          </summary>
-          <pre>{it.text}</pre>
-        </details>
-      );
-    }
     if (it.kind === "error") {
       return (
         <div className="msg error-box" key={it.id}>
@@ -1691,12 +1781,8 @@ export function Chat({
       );
     }
     if (it.kind === "changes") {
-      const names = it.files.map((f: any) => (typeof f === "string" ? f : f.path || f.file || JSON.stringify(f)));
       return (
-        <button className="changes-chip" key={it.id} onClick={() => setChangesOpen(true)}>
-          {t("{n} files changed", { n: names.length })} · {names.slice(0, 5).join(", ")}
-          {names.length > 5 ? " …" : ""}
-        </button>
+        <ChangesRollup key={it.id} files={changeFilesOf([it])} onOpen={() => setChangesOpen(true)} />
       );
     }
     if (it.kind === "shell") {
@@ -1715,6 +1801,7 @@ export function Chat({
   };
 
   const busy = running || Boolean(state?.busy);
+  const turns = groupTurns(items, turnFacts);
   const efforts: string[] = Array.isArray(state?.efforts) && state.efforts.length ? state.efforts : ["low", "medium", "high"];
   const queue: any[] = Array.isArray(state?.queued_messages) ? state.queued_messages : [];
   const serviceLabel = state?.service || state?.account || "";
@@ -1730,9 +1817,10 @@ export function Chat({
     : mac
       ? t("Enter sends · ⌘Enter queues · Shift+Enter new line")
       : t("Enter sends · Ctrl+Enter queues · Shift+Enter new line");
-  const micLabel = !dictation.supported
+  const micActive = dictation.listening || dictation.preparing;
+  const micLabel = !voiceSupportedState
     ? t("Voice input is not supported in this browser")
-    : dictation.listening
+    : micActive
       ? t("Stop dictation")
       : t("Dictate");
 
@@ -1948,12 +2036,9 @@ export function Chat({
         </div>
       </div>
       {error ? (
-        <div className="error-banner chat-error">
+        <ErrorBanner className="chat-error" onDismiss={() => setError("")}>
           {error}
-          <button className="mini-btn" onClick={() => setError("")}>
-            ✕
-          </button>
-        </div>
+        </ErrorBanner>
       ) : null}
       <div id="log" ref={logRef} className="messages" aria-live="polite">
         {olderCursor ? (
@@ -1985,11 +2070,49 @@ export function Chat({
             </div>
           </div>
         ) : null}
-        {items.map((it, idx) => renderItem(it, idx))}
-        {busy && !items.some((it) => (it.kind === "assistant" || it.kind === "tool") && "streaming" in it && it.streaming) ? (
+        {turns.map((turn, index) => {
+          const isLast = index === turns.length - 1;
+          const runningSince = state?.since ? Number(state.since) * 1000 : null;
+          const stats = summarizeTurn(turn, {
+            busy,
+            isLast,
+            since: runningSince,
+            now: Date.now(),
+          });
+          const collapsed = Boolean(collapsedTurns[turn.key]);
+          const showHeader = Boolean(turn.thinking || turn.body.length || (busy && isLast));
+          return (
+            <div className="turn-block" key={turn.key}>
+              {turn.user ? renderUser(turn.user) : null}
+              {showHeader ? (
+                <TurnStatusHeader
+                  stats={stats}
+                  expanded={!collapsed}
+                  onToggle={() =>
+                    setCollapsedTurns((prev) => ({ ...prev, [turn.key]: !prev[turn.key] }))
+                  }
+                  runningSince={isLast ? runningSince : null}
+                  stopping={Boolean(state?.stopping)}
+                />
+              ) : null}
+              {!collapsed ? (
+                <>
+                  {turn.thinking ? (
+                    <ThinkingBlock
+                      thinking={turn.thinking}
+                      active={busy && isLast}
+                      showThinking={showThinking}
+                    />
+                  ) : null}
+                  {turn.body.map((it) => renderItem(it, items.indexOf(it)))}
+                </>
+              ) : null}
+            </div>
+          );
+        })}
+        {busy && (!turns.length || !items.some((it) => (it.kind === "assistant" || it.kind === "tool") && "streaming" in it && it.streaming)) ? (
           <div className="working-line">
             <span className="spinner" /> {state?.stopping ? t("Stopping…") : t("Working")}
-            {state?.since ? ` · ${formatDuration(Date.now() / 1000 - Number(state.since))}` : ""}
           </div>
         ) : null}
         {state?.retry ? (
@@ -2197,20 +2320,30 @@ export function Chat({
               <span className="metrics-dot" aria-hidden="true" />
               <span className="metrics-text">{live.length ? live.join(" · ") : t("No usage yet")}</span>
             </button>
-            <button
-              type="button"
-              className={`tool-btn mic-btn${dictation.listening ? " listening" : ""}`}
-              disabled={!dictation.supported}
-              onClick={() => {
-                if (!dictation.listening) heardBaseRef.current = draft;
-                dictation.toggle();
-              }}
-              aria-pressed={dictation.listening}
-              aria-label={micLabel}
-              title={micLabel}
-            >
-              <MicIcon />
-            </button>
+            {voiceEnabled ? (
+              <button
+                type="button"
+                className={`tool-btn mic-btn${micActive ? " listening" : ""}`}
+                disabled={!voiceSupportedState}
+                onClick={() => {
+                  if (micActive) {
+                    dictation.stop();
+                    return;
+                  }
+                  void voiceModel.ensureReady().then((ok) => {
+                    if (!ok) return;
+                    heardBaseRef.current = draftRef.current;
+                    void dictation.start();
+                  });
+                }}
+                aria-pressed={dictation.listening}
+                aria-busy={dictation.preparing}
+                aria-label={micLabel}
+                title={micLabel}
+              >
+                <MicIcon />
+              </button>
+            ) : null}
             {busy ? (
               <button
                 type="button"

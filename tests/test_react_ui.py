@@ -8,10 +8,12 @@ import subprocess
 import threading
 import time
 import urllib.request
+from pathlib import Path
 
 import pytest
 
 import test_web_e2e as e2e
+from browser_ui import click
 from fake_providers import FakeChat
 from fakes import FakeResponses, call, say
 from freehand import server, session
@@ -802,20 +804,52 @@ def test_assistant_local_image_is_served_with_ticket(tmp_path, isolated_home, pa
         stop(httpd, srv)
 
 
-NO_SPEECH = """
-  delete window.SpeechRecognition;
-  delete window.webkitSpeechRecognition;
+VOICE_THROTTLE_SCRIPT = """
+(() => {
+  const realFetch = window.fetch.bind(window);
+  window.__voiceFetched = [];
+  window.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : (input && input.url) || "";
+    if (!url.includes("/voice/") || url.endsWith(".js")) return realFetch(input, init);
+    window.__voiceFetched.push(url);
+    const response = await realFetch(input, init);
+    if (!response.body) return response;
+    const reader = response.body.getReader();
+    const stream = new ReadableStream({
+      async pull(controller) {
+        const { done, value } = await reader.read();
+        if (done) { controller.close(); return; }
+        await new Promise((resolve) => setTimeout(resolve, 4));
+        controller.enqueue(value);
+      },
+    });
+    return new Response(stream, { status: response.status, headers: response.headers });
+  };
+})();
 """
 
-FAKE_SPEECH = """
-  window.__recognizers = [];
-  window.webkitSpeechRecognition = class {
-    constructor() { this.onresult = null; this.onerror = null; this.onend = null; this.calls = [];
-                    window.__recognizers.push(this); }
-    start() { this.calls.push("start"); }
-    stop() { this.calls.push("stop"); }
-    abort() { this.calls.push("abort"); }
-  };
+
+def voice_mic_script(wav_base64: str) -> str:
+    """A fake microphone that plays the test WAV through WebAudio instead of capturing hardware."""
+    return f"""
+(() => {{
+  const bytes = Uint8Array.from(atob({json.dumps(wav_base64)}), (c) => c.charCodeAt(0));
+  navigator.mediaDevices.getUserMedia = async () => {{
+    window.__micCalls = (window.__micCalls || 0) + 1;
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    const ctx = new Ctor({{ sampleRate: 16000 }});
+    window.__micCtx = ctx;
+    if (ctx.state === "suspended") await ctx.resume().catch(() => {{}});
+    const buffer = await ctx.decodeAudioData(bytes.buffer.slice(0));
+    const destination = ctx.createMediaStreamDestination();
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(destination);
+    source.start();
+    window.__micSource = source;
+    return destination.stream;
+  }};
+}})();
 """
 
 
@@ -958,55 +992,133 @@ def test_model_pill_opens_the_picker_and_sets_the_effort(tmp_path, isolated_home
         stop(httpd, srv)
 
 
-def test_microphone_dictates_into_the_input_only_where_the_browser_can_hear(tmp_path, isolated_home, page):
+def test_voice_input_setting_hides_microphone_and_asks_before_downloading(tmp_path, isolated_home, page):
     session.set_trust(tmp_path, True)
     httpd, hub = server.make_server(tmp_path, 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
         sid = hub.create(tmp_path).dir.name
-        # where the browser has no speech recognizer the button says so, rather than failing silently
-        page.call("Page.addScriptToEvaluateOnNewDocument", {"source": NO_SPEECH})
-        page.navigate(server.address(httpd, hub) + f"#{sid}")
-        page.wait_for("Boolean(document.querySelector('.mic-btn'))")
-        assert page.eval("document.querySelector('.mic-btn').disabled") is True
-        assert page.eval("document.querySelector('.mic-btn').title") == "Voice input is not supported in this browser"
+        base = server.address(httpd, hub)
+        switch = 'button[role="switch"][aria-label="Voice input"]'
+        page.navigate(base + "#settings")
+        page.wait_for(f"Boolean(document.querySelector({json.dumps(switch)}))")
+        page.wait_for("!document.querySelector('.settings-pane .muted')")
+        assert page.eval(f"document.querySelector({json.dumps(switch)}).getAttribute('aria-checked')") == "true"
+        click(page, switch)
+        page.wait_for(f"document.querySelector({json.dumps(switch)}).getAttribute('aria-checked') === 'false'")
+        deadline = time.time() + 5
+        while time.time() < deadline and session.read_settings().get("voice_input") is not False:
+            time.sleep(0.05)
+        assert session.read_settings()["voice_input"] is False
 
-        page.call("Page.addScriptToEvaluateOnNewDocument", {"source": FAKE_SPEECH})
-        page.navigate(server.address(httpd, hub) + f"#{sid}")
-        page.wait_for("!document.querySelector('.mic-btn')?.disabled")
-        set_input(page, "#input", "Fix ")
-        page.eval("document.querySelector('.mic-btn').click()")
-        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'true'")
-        assert page.eval("document.querySelector('.mic-btn').title") == "Stop dictation"
-        assert page.eval("window.__recognizers.at(-1).lang") == "en-US"
-        heard = """((text) => { const r = window.__recognizers.at(-1);
-            const parts = text.split(' ');
-            r.onresult({results: parts.map((word, i) => ({0: {transcript: word + (i < parts.length - 1 ? ' ' : '')},
-                                                         isFinal: i < parts.length - 1, length: 1}))}); })"""
-        page.eval(f"({heard})('the login')")
-        page.wait_for("document.querySelector('#input').value === 'Fix the login'")
-        page.eval(f"({heard})('the login form')")
-        page.wait_for("document.querySelector('#input').value === 'Fix the login form'")
-        # a second click asks the recognizer to stop; its ending clears the button and keeps the words
-        page.eval("document.querySelector('.mic-btn').click()")
-        assert "stop" in page.eval("window.__recognizers.at(-1).calls")
-        page.eval("window.__recognizers.at(-1).onend()")
-        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'false'")
-        assert page.eval("document.querySelector('#input').value") == "Fix the login form"
-        # a refused microphone is said in the page's words; nothing said is not worth a message
-        page.eval("document.querySelector('.mic-btn').click()")
-        page.eval("window.__recognizers.at(-1).onerror({error: 'no-speech'})")
-        page.eval("window.__recognizers.at(-1).onend()")
-        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'false'")
-        assert "speech" not in page.eval("document.querySelector('.error-banner')?.textContent || ''").lower()
-        page.eval("document.querySelector('.mic-btn').click()")
-        page.eval("window.__recognizers.at(-1).onerror({error: 'not-allowed'})")
-        page.wait_for("document.body.innerText.includes('Microphone access was denied')")
+        # Off hides the microphone entry in the chat composer, also after a refresh.
+        page.navigate(base + f"#{sid}")
+        page.wait_for("Boolean(document.querySelector('#input'))")
+        page.wait_for("!document.querySelector('.mic-btn')")
+        page.navigate(base + "#settings")
+        page.wait_for(f"Boolean(document.querySelector({json.dumps(switch)}))")
+        page.wait_for("!document.querySelector('.settings-pane .muted')")
+        page.wait_for(f"document.querySelector({json.dumps(switch)}).getAttribute('aria-checked') === 'false'")
+
+        # Turning it on prompts for the model download; cancelling downloads nothing and keeps the switch on.
+        click(page, switch)
+        page.wait_for("Boolean(document.querySelector('.voice-download-modal'))")
+        assert "38 MB" in page.eval("document.querySelector('.voice-download-modal').innerText")
+        click(page, '[data-voice-action="cancel"]')
+        page.wait_for("!document.querySelector('.voice-download-modal')")
+        page.wait_for(f"document.querySelector({json.dumps(switch)}).getAttribute('aria-checked') === 'true'")
+        deadline = time.time() + 5
+        while time.time() < deadline and session.read_settings().get("voice_input") is not True:
+            time.sleep(0.05)
+        assert session.read_settings()["voice_input"] is True
+        assert page.eval("caches.open('su-voice-v1').then((c) => c.keys()).then((k) => k.length)") == 0
+        assert page.eval("window.__voiceFetched || []") == []
+        page.navigate(base + f"#{sid}")
+        page.wait_for("Boolean(document.querySelector('.mic-btn'))")
+        assert page.eval("document.querySelector('.mic-btn').disabled") is False
         assert not page.exceptions, page.exceptions
         assert not page.console_errors, page.console_errors
     finally:
         stop(httpd)
 
+
+def test_voice_streams_local_recognition_caches_model_and_reports_permission(tmp_path, isolated_home, page):
+    voice_dir = Path(server.WEB) / "voice"
+    needed = [
+        "encoder.onnx",
+        "decoder.onnx",
+        "joiner.onnx",
+        "tokens.txt",
+        "sherpa-onnx-wasm-main-asr.wasm",
+        "sherpa-onnx-wasm-main-asr.js",
+        "sherpa-onnx-asr.js",
+    ]
+    if not all((voice_dir / name).is_file() for name in needed):
+        pytest.skip("voice assets are not prepared; run scripts/voice-assets.py and npm run build in frontend/")
+    wav = base64.b64encode((Path(__file__).parent / "fixtures" / "voice_zh.wav").read_bytes()).decode()
+    page.call("Page.addScriptToEvaluateOnNewDocument", {"source": VOICE_THROTTLE_SCRIPT})
+    page.call("Page.addScriptToEvaluateOnNewDocument", {"source": voice_mic_script(wav)})
+    session.set_trust(tmp_path, True)
+    httpd, hub = server.make_server(tmp_path, 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        sid = hub.create(tmp_path).dir.name
+        base = server.address(httpd, hub)
+        page.navigate(base + f"#{sid}")
+        page.wait_for("Boolean(document.querySelector('.mic-btn'))")
+        assert page.eval("document.querySelector('.mic-btn').disabled") is False
+
+        # First use: confirm dialog -> download with visible progress -> automatically starts recording.
+        click(page, ".mic-btn")
+        page.wait_for("Boolean(document.querySelector('.voice-download-modal'))")
+        assert "38 MB" in page.eval("document.querySelector('.voice-download-modal').innerText")
+        click(page, '[data-voice-action="download"]')
+        page.wait_for("Boolean(document.querySelector('.voice-progress'))")
+        page.wait_for("Number(document.querySelector('.voice-progress-text')?.dataset.voiceProgress || 0) > 0")
+        page.wait_for("!document.querySelector('.voice-download-modal')", timeout=40)
+        assert page.eval("Boolean(window.__voiceFetched && window.__voiceFetched.length >= 5)") is True
+        assert page.eval("caches.match('/voice/__complete__.json').then(Boolean)") is True
+        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'true'", timeout=25)
+        assert "listening" in page.eval("document.querySelector('.mic-btn').className")
+
+        # Streaming: Chinese text appears while still listening and keeps growing.
+        page.wait_for("document.querySelector('#input').value.length > 0", timeout=25)
+        first = page.eval("document.querySelector('#input').value")
+        assert re.search(r"[\u4e00-\u9fff]", first), first
+        assert page.eval("document.querySelector('.mic-btn').getAttribute('aria-pressed')") == "true"
+        page.wait_for(f"document.querySelector('#input').value.length > {len(first)}", timeout=20)
+        streaming = page.eval("document.querySelector('#input').value")
+        assert streaming.startswith(first) and len(streaming) > len(first)
+        assert page.eval("document.querySelector('#composer .primary').disabled") is False
+
+        # Stopping finalizes in place; it never sends automatically and the existing send button stays usable.
+        click(page, ".mic-btn")
+        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'false'")
+        final = page.eval("document.querySelector('#input').value")
+        assert re.search(r"[\u4e00-\u9fff]", final) and len(final) >= len(streaming)
+        assert page.eval("document.querySelector('#composer .primary').disabled") is False
+        assert page.eval("document.querySelector('#composer .primary').getAttribute('aria-label')") == "Send"
+
+        # Cached in browser storage: after a refresh the prompt is gone and recording starts directly.
+        page.navigate(base + f"#{sid}")
+        page.wait_for("Boolean(document.querySelector('.mic-btn'))")
+        click(page, ".mic-btn")
+        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'true'", timeout=25)
+        assert page.eval("Boolean(document.querySelector('.voice-download-modal'))") is False
+        click(page, ".mic-btn")
+        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'false'")
+
+        # A refused microphone gets a friendly message and the button returns to idle.
+        page.eval(
+            "navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('denied', 'NotAllowedError'))"
+        )
+        click(page, ".mic-btn")
+        page.wait_for("document.body.innerText.includes('Microphone access was denied')")
+        page.wait_for("document.querySelector('.mic-btn').getAttribute('aria-pressed') === 'false'")
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd)
 
 def test_composer_folds_on_a_phone_and_speaks_the_page_language(tmp_path, isolated_home, page):
     httpd, hub, _ = open_session(tmp_path, page)
@@ -1039,3 +1151,312 @@ def test_composer_folds_on_a_phone_and_speaks_the_page_language(tmp_path, isolat
         assert not page.console_errors, page.console_errors
     finally:
         stop(httpd)
+
+def test_reasoning_merges_into_a_single_thinking_block_and_survives_reload(tmp_path, isolated_home, page):
+    httpd, srv = _tool_session(tmp_path, isolated_home, page, [
+        {"reasoning": "Thought one", "content": "First progress.",
+         "tool_calls": [("bash", {"command": "echo one"})]},
+        {"reasoning": "Thought two", "content": "Second progress.",
+         "tool_calls": [("bash", {"command": "echo two"})]},
+        {"reasoning": "Thought three", "content": "Final answer."},
+    ])
+    try:
+        send_message(page, "please think")
+        page.wait_for("document.querySelectorAll('.msg.assistant').length === 3 && "
+                      "document.body.innerText.includes('Final answer.') && !document.querySelector('.working-line')",
+                      timeout=25)
+        assert page.eval("document.querySelectorAll('.turn-block').length") == 1
+        assert page.eval("document.querySelectorAll('.turn-block .reasoning').length") == 1
+        assert page.eval("[...document.querySelectorAll('.reasoning-step')].map(n => n.textContent)") == \
+            ["Thought one", "Thought two", "Thought three"]
+        # Collapsed by default once the answer is complete, with real button semantics.
+        assert page.eval("document.querySelector('.reasoning-toggle').tagName") == "BUTTON"
+        assert page.eval("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded')") == "false"
+        assert page.eval("document.querySelector('.reasoning-body').hidden") is True
+        assert page.eval("document.querySelector('.reasoning-body').id === "
+                         "document.querySelector('.reasoning-toggle').getAttribute('aria-controls')") is True
+        # Thinking stays inside the thinking block; the answer body has only user-facing text and tools.
+        assert page.eval("document.querySelector('.reasoning').textContent.includes('progress')") is False
+        assert page.eval("[...document.querySelectorAll('.msg.assistant .markdown')].every(n => "
+                         "!n.textContent.includes('Thought'))") is True
+        assert page.eval("[...document.querySelectorAll('.msg.assistant .markdown')].map(n => "
+                         "n.textContent.trim())") == \
+            ["First progress.", "Second progress.", "Final answer."]
+        assert page.eval("document.querySelectorAll('.tool-details').length") == 2
+        tool_text = page.eval("[...document.querySelectorAll('.tool-details')].map(n => n.textContent).join('\\n')")
+        assert "echo one" in tool_text and "echo two" in tool_text
+        children = page.eval("[...document.querySelector('.turn-block').children].map(n => n.className)")
+        assert children[0].startswith("msg user") and "reasoning" in children[1]
+        assert all("reasoning" not in name for name in children[2:])
+        assert any("msg assistant" in name for name in children[2:])
+
+        click(page, ".reasoning-toggle")
+        page.wait_for("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded') === 'true'")
+        assert page.eval("document.querySelector('.reasoning-body').hidden") is False
+        assert page.eval("document.querySelector('.reasoning-body').getBoundingClientRect().height") > 0
+        click(page, ".reasoning-toggle")
+        page.wait_for("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded') === 'false'")
+
+        # Reloading reads the same journal and still shows one block.
+        page.call("Page.reload")
+        page.wait_for("document.querySelectorAll('.reasoning').length === 1 && "
+                      "document.querySelectorAll('.msg.assistant').length === 3", timeout=15)
+        assert page.eval("[...document.querySelectorAll('.reasoning-step')].map(n => n.textContent)") == \
+            ["Thought one", "Thought two", "Thought three"]
+        assert page.eval("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded')") == "false"
+
+        # Both themes restyle the block, and the 390px layout does not overflow.
+        colors = page.eval("""(() => {
+          const root = document.documentElement;
+          const el = document.querySelector('.reasoning');
+          const light = getComputedStyle(el).backgroundColor;
+          root.setAttribute('data-theme', 'dark');
+          root.setAttribute('data-openui-theme', 'dark');
+          root.classList.add('dark');
+          const dark = getComputedStyle(el).backgroundColor;
+          root.setAttribute('data-theme', 'light');
+          root.setAttribute('data-openui-theme', 'light');
+          root.classList.remove('dark');
+          return [light, dark];
+        })()""")
+        assert colors[0] != colors[1]
+        page.set_viewport(390, 844)
+        page.wait_for("document.querySelector('.reasoning').getBoundingClientRect().width <= innerWidth")
+        box = page.eval("(() => { const r = document.querySelector('.reasoning').getBoundingClientRect();"
+                        " return [r.left, r.right, document.documentElement.scrollWidth, innerWidth]; })()")
+        assert 0 <= box[0] and box[1] <= box[3] + 1
+        assert box[2] <= box[3] + 1
+
+        # Chinese UI labels the block and keeps the same single block from history.
+        page.set_viewport(1280, 860)
+        page.eval("localStorage.setItem('freehand.appearance', JSON.stringify({language: 'zh'}))")
+        page.call("Page.reload")
+        page.wait_for("document.documentElement.lang === 'zh-CN' && "
+                      "document.querySelectorAll('.reasoning').length === 1", timeout=15)
+        assert "思考" in page.eval("document.querySelector('.reasoning-toggle').textContent")
+        assert page.eval("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded')") == "false"
+        click(page, ".reasoning-toggle")
+        page.wait_for("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded') === 'true'")
+        assert page.eval("document.querySelectorAll('.reasoning-step').length") == 3
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd, srv)
+
+
+def test_live_interleaved_reasoning_text_and_tools_keep_one_expanded_thinking_block(tmp_path, isolated_home, page):
+    httpd, hub, _ = open_session(tmp_path, page)
+    try:
+        page.eval(r"""(() => {
+          const realFetch = window.fetch.bind(window);
+          const enc = new TextEncoder();
+          window.__failHistory = false;
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input.url;
+            if (url === "/ag-ui") {
+              const stream = new ReadableStream({
+                async start(controller) {
+                  const send = (ev) => controller.enqueue(enc.encode("data: " + JSON.stringify(ev) + "\n\n"));
+                  send({type: "RUN_STARTED"});
+                  send({type: "REASONING_START", messageId: "rs1"});
+                  send({type: "REASONING_MESSAGE_START", messageId: "r1", role: "reasoning"});
+                  send({type: "REASONING_MESSAGE_CONTENT", messageId: "r1", delta: "First thought"});
+                  await new Promise((resolve) => { window.__gate1 = () => { window.__gate1 = null; resolve(); }; });
+                  send({type: "TEXT_MESSAGE_START", messageId: "t1", role: "assistant"});
+                  send({type: "TEXT_MESSAGE_CONTENT", messageId: "t1", delta: "Progress one."});
+                  send({type: "REASONING_MESSAGE_END", messageId: "r1"});
+                  send({type: "REASONING_END", messageId: "rs1"});
+                  send({type: "TEXT_MESSAGE_END", messageId: "t1"});
+                  send({type: "TOOL_CALL_START", toolCallId: "c1", toolCallName: "bash"});
+                  send({type: "TOOL_CALL_ARGS", toolCallId: "c1", delta: JSON.stringify({command: "echo one"})});
+                  send({type: "TOOL_CALL_END", toolCallId: "c1"});
+                  send({type: "REASONING_START", messageId: "rs2"});
+                  send({type: "REASONING_MESSAGE_START", messageId: "r2", role: "reasoning"});
+                  send({type: "REASONING_MESSAGE_CONTENT", messageId: "r2", delta: "Second thought"});
+                  await new Promise((resolve) => { window.__gate2 = () => { window.__gate2 = null; resolve(); }; });
+                  send({type: "REASONING_MESSAGE_END", messageId: "r2"});
+                  send({type: "REASONING_END", messageId: "rs2"});
+                  send({type: "TEXT_MESSAGE_START", messageId: "t2", role: "assistant"});
+                  send({type: "TEXT_MESSAGE_CONTENT", messageId: "t2", delta: "Final answer."});
+                  send({type: "TEXT_MESSAGE_END", messageId: "t2"});
+                  send({type: "RUN_FINISHED"});
+                  controller.close();
+                }
+              });
+              return new Response(stream, {status: 200, headers: {"Content-Type": "text/event-stream"}});
+            }
+            if (window.__failHistory && url.includes("history=recent")) {
+              return new Response(JSON.stringify({error: "keep streamed timeline"}), {
+                status: 500, headers: {"Content-Type": "application/json"}});
+            }
+            return realFetch(input, init);
+          };
+        })()""")
+        page.eval("window.__failHistory = true")
+        send_message(page, "stream this")
+
+        page.wait_for("Boolean(window.__gate1) && Boolean(document.querySelector('.reasoning'))", timeout=10)
+        assert page.eval("document.querySelectorAll('.reasoning').length") == 1
+        assert page.eval("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded')") == "true"
+        assert page.eval("document.querySelector('.reasoning-body').hidden") is False
+        assert "Thinking…" in page.eval("document.querySelector('.reasoning-toggle').textContent")
+        assert page.eval("[...document.querySelectorAll('.reasoning-step')].map(n => n.textContent)") == \
+            ["First thought"]
+
+        page.eval("window.__gate1()")
+        page.wait_for("Boolean(window.__gate2) && document.querySelectorAll('.reasoning-step').length === 2 && "
+                      "document.querySelectorAll('.msg.assistant').length === 1", timeout=10)
+        assert page.eval("document.querySelectorAll('.reasoning').length") == 1
+        assert page.eval("[...document.querySelectorAll('.reasoning-step')].map(n => n.textContent)") == \
+            ["First thought", "Second thought"]
+        assert "Thinking…" in page.eval("document.querySelector('.reasoning-toggle').textContent")
+        assert page.eval("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded')") == "true"
+        children = page.eval("[...document.querySelector('.turn-block').children].map(n => n.className)")
+        assert children[0].startswith("msg user") and "reasoning" in children[1]
+        assert "msg assistant" in children[2] and "tool-details" in children[3]
+        assert page.eval("document.querySelector('.reasoning').textContent.includes('Progress one.')") is False
+        assert page.eval("document.querySelector('.tool-details').textContent.includes('echo one')") is True
+
+        page.eval("window.__gate2()")
+        page.wait_for("document.body.innerText.includes('Final answer.') && "
+                      "document.querySelector('.reasoning-toggle').getAttribute('aria-expanded') === 'false' && "
+                      "!document.querySelector('.working-line')", timeout=10)
+        assert page.eval("document.querySelectorAll('.reasoning').length") == 1
+        assert page.eval("document.querySelectorAll('.reasoning-step').length") == 2
+        assert "Thinking" in page.eval("document.querySelector('.reasoning-toggle').textContent")
+        assert "…" not in page.eval("document.querySelector('.reasoning-toggle').textContent")
+        assert page.eval("document.querySelector('.reasoning-body').hidden") is True
+        assert page.eval("[...document.querySelectorAll('.msg.assistant .markdown')].map(n => "
+                         "n.textContent.trim())") == \
+            ["Progress one.", "Final answer."]
+        click(page, ".reasoning-toggle")
+        page.wait_for("document.querySelector('.reasoning-toggle').getAttribute('aria-expanded') === 'true'")
+        assert page.eval("document.querySelectorAll('.reasoning-step').length") == 2
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd)
+
+
+def test_legacy_history_with_multiple_reasoning_sections_renders_one_block_per_turn(tmp_path, isolated_home, page):
+    session.set_trust(tmp_path, True)
+    httpd, hub = server.make_server(tmp_path, 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        sid = hub.create(tmp_path).dir.name
+        log = session.sessions_dir() / sid / "log"
+        log.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        events = [
+            {"kind": "user", "text": "old question", "ts": now},
+            {"kind": "reasoning", "text": "Old thought one", "ts": now + 1},
+            {"kind": "tool_call", "tool": "apply_patch", "args": json.dumps({"path": "a.txt"}), "ts": now + 2},
+            {"kind": "tool_result", "tool": "apply_patch", "ts": now + 3},
+            {"kind": "reasoning", "text": "Old thought two", "ts": now + 4},
+            {"kind": "assistant", "text": "Old answer one.", "ts": now + 5},
+            {"kind": "reasoning", "text": "Old thought three", "ts": now + 6},
+            {"kind": "assistant", "text": "Old answer two.", "ts": now + 7},
+            {"kind": "user", "text": "second question", "ts": now + 8},
+            {"kind": "reasoning", "text": "Second turn thought", "ts": now + 9},
+            {"kind": "assistant", "text": "Second answer.", "ts": now + 10},
+        ]
+        (log / "journal.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
+        page.navigate(server.address(httpd, hub) + f"#{sid}")
+        page.wait_for("document.querySelectorAll('.reasoning').length === 2 && "
+                      "document.querySelectorAll('.msg.assistant').length === 3", timeout=15)
+        assert page.eval("[...document.querySelectorAll('.turn-block')].map(t => "
+                         "t.querySelectorAll('.reasoning').length)") == [1, 1]
+        assert page.eval("[...document.querySelectorAll('.reasoning')].map(r => "
+                         "[...r.querySelectorAll('.reasoning-step')].map(n => n.textContent))") == \
+            [["Old thought one", "Old thought two", "Old thought three"], ["Second turn thought"]]
+        assert page.eval("[...document.querySelectorAll('.msg.assistant .markdown')].map(n => "
+                         "n.textContent.trim())") == \
+            ["Old answer one.", "Old answer two.", "Second answer."]
+        assert page.eval("document.querySelectorAll('.tool-details').length") == 1
+        assert page.eval("[...document.querySelectorAll('.reasoning-toggle')].every(b => "
+                         "b.getAttribute('aria-expanded') === 'false')") is True
+        page.set_viewport(390, 844)
+        page.wait_for("document.querySelector('.reasoning').getBoundingClientRect().width <= innerWidth")
+        assert page.eval("document.documentElement.scrollWidth <= innerWidth + 1") is True
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd)
+
+def test_quote_recall_and_single_thinking_block_work_together(tmp_path, isolated_home, page):
+    httpd, srv = _tool_session(tmp_path, isolated_home, page, [
+        {"reasoning": "Thought for the first answer.", "content": "Initial answer text."},
+        {"reasoning": "Thought after quoting.", "content": "Quoted reply."},
+    ])
+    try:
+        send_message(page, "original question")
+        page.wait_for("document.querySelectorAll('.msg.assistant .markdown').length === 1 && "
+                      "document.body.innerText.includes('Initial answer text.') && "
+                      "!document.querySelector('.working-line')", timeout=25)
+        # Both features render together: one thinking block above the reply and message actions.
+        assert page.eval("document.querySelectorAll('.reasoning').length") == 1
+        assert page.eval("[...document.querySelectorAll('.reasoning-step')].map(n => n.textContent)") == \
+            ["Thought for the first answer."]
+        assert page.eval("document.querySelector('.msg.user button[title=\"Quote\"]') !== null") is True
+        assert page.eval("document.querySelector('.msg.user button[title=\"Recall message and edit\"]') "
+                         "!== null") is True
+        assert page.eval("document.querySelector('.msg.assistant .assistant-actions "
+                         "button[title=\"Quote\"]') !== null") is True
+        assert page.eval("document.querySelectorAll('.msg.assistant .assistant-actions button').length") == 2
+
+        # Quote an assistant reply: the quoted banner appears and can be cancelled.
+        page.eval("document.querySelector('.msg.assistant .assistant-actions button[title=\"Quote\"]').click()")
+        page.wait_for("Boolean(document.querySelector('.quoted-banner'))")
+        assert "Quoting Assistant" in page.eval("document.querySelector('.quoted-banner').textContent")
+        assert "Initial answer text." in page.eval("document.querySelector('.quoted-banner').textContent")
+        page.eval("document.querySelector('.quoted-banner button[title=\"Cancel\"]').click()")
+        page.wait_for("!document.querySelector('.quoted-banner')")
+
+        # Quote the user's message, add text and send; the quoted block goes into the next user message.
+        page.eval("document.querySelector('.msg.user button[title=\"Quote\"]').click()")
+        page.wait_for("Boolean(document.querySelector('.quoted-banner'))")
+        assert "Quoting You" in page.eval("document.querySelector('.quoted-banner').textContent")
+        assert "original question" in page.eval("document.querySelector('.quoted-banner').textContent")
+        page.set_viewport(390, 844)
+        page.wait_for("document.querySelector('.quoted-banner').getBoundingClientRect().right <= innerWidth + 1")
+        assert page.eval("document.documentElement.scrollWidth <= innerWidth + 1") is True
+        page.set_viewport(1280, 860)
+        send_message(page, "follow up")
+        page.wait_for("document.body.innerText.includes('Quoted reply.') && !document.querySelector('.working-line')",
+                      timeout=25)
+        assert page.eval("!document.querySelector('.quoted-banner')") is True
+        assert page.eval("document.querySelectorAll('.turn-block').length") == 2
+        assert page.eval("document.querySelectorAll('.reasoning').length") == 2
+        assert page.eval("[...document.querySelectorAll('.turn-block')].map(t => "
+                         "t.querySelectorAll('.reasoning').length)") == [1, 1]
+        assert page.eval("[...document.querySelectorAll('.msg.assistant .markdown')].map(n => "
+                         "n.textContent.trim())") == ["Initial answer text.", "Quoted reply."]
+        assert page.eval("[...document.querySelectorAll('.msg.user')].at(-1).textContent"
+                         ".includes('original question')") is True
+        assert page.eval("[...document.querySelectorAll('.msg.user')].at(-1).textContent.includes('follow up')") is True
+        sent = json.dumps(srv.requests[-1])
+        assert "> original question" in sent and "follow up" in sent
+
+        # Recall the last user message: it rewinds that turn, restores the text into the editor, and keeps one block.
+        page.eval("[...document.querySelectorAll('.msg.user')].at(-1).querySelector("
+                  "'button[title=\"Recall message and edit\"]').click()")
+        page.wait_for("document.querySelectorAll('.msg.user').length === 1 && "
+                      "document.querySelector('#input').value.includes('follow up')", timeout=15)
+        assert page.eval("document.querySelectorAll('.reasoning').length") == 1
+        assert page.eval("document.querySelectorAll('.msg.assistant .markdown').length") == 1
+        draft = page.eval("document.querySelector('#input').value")
+        assert "original question" in draft and "follow up" in draft
+        assert page.eval("document.querySelectorAll('.turn-block').length") == 1
+
+        # Reload: quote/recall controls and the single thinking block both survive history load.
+        page.call("Page.reload")
+        page.wait_for("document.querySelectorAll('.reasoning').length === 1 && "
+                      "document.querySelectorAll('.msg.assistant .markdown').length === 1", timeout=15)
+        assert page.eval("document.querySelector('.msg.user button[title=\"Quote\"]') !== null") is True
+        assert page.eval("document.querySelector('.msg.user button[title=\"Recall message and edit\"]') "
+                         "!== null") is True
+        assert page.eval("document.querySelectorAll('.reasoning-step').length") == 1
+        assert not page.exceptions, page.exceptions
+        assert not page.console_errors, page.console_errors
+    finally:
+        stop(httpd, srv)

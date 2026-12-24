@@ -18,3 +18,7 @@ node_modules/
 /desktop/runtime/
 /desktop/.pyinstaller/
 runner/dist/
+
+# Downloaded/third-party voice runtime and model assets (scripts/voice-assets.py)
+frontend/public/voice/
+src/freehand/web/voice/

@@ -98,9 +98,13 @@ add model tools, change messages, or introduce automatic agent workflows.
   running status instead of Working and in Activity. It does not depend on reasoning summaries; the command and
   output are still available by expanding the work. The latest description stays through subsequent model calls,
   until another description or the turn ends; turns without descriptions keep the usual fallback.
-- Web and desktop do not display intermediate reasoning summaries, either live or in historical work. Work uses
-  bash descriptions instead. This does not disable model reasoning, change requests, or remove stored session data;
-  the terminal's `/thinking` setting remains independent.
+- Web and desktop show one Thinking block at the top of each assistant turn. Reasoning steps from live streams and
+  reopened history are merged in order with a divider between steps, so a turn with several model calls still has a
+  single collapsible block. It stays expanded with “Thinking…” while the model works, collapses when the turn
+  completes, and its header button toggles the full thought. Thinking stays separate from the reply body and tool
+  steps, and older sessions with multiple stored reasoning entries are normalized into one block. **Settings →
+  Appearance → Show thinking** can hide the block (**Off**) or keep it collapsed by default (**Titles**); the
+  terminal's `/thinking` setting remains independent.
 - Inside expanded work, each bash step uses its description as its title when available. Open the step to inspect
   the complete original command and its output. Described steps start collapsed, including while running; failed
   steps still open automatically. Older steps without descriptions continue to show the command as their title.

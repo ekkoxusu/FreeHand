@@ -261,18 +261,23 @@ def history(d: Path, records: list[dict[str, Any]] | None = None, first: int = 0
         elif k == "refusal":
             out.append({"type": "turn_end", "status": "stopped_refusal", "summary": ""})
         elif k == "turn_end":
-            out.append({"type": "turn_end", "status": e["status"], "summary": e["summary"], "at": e.get("ts")})
+            entry = {"type": "turn_end", "status": e["status"], "summary": e["summary"], "at": e.get("ts")}
+            for key in ("elapsed_s", "model_calls", "tool_calls", "bash_calls", "failed_calls",
+                        "interrupted_calls", "outcome"):
+                if key in e:
+                    entry[key] = e[key]
+            out.append(entry)
         elif k == "changes":
             out.append({"type": "changes", "files": e["files"], "commit": e.get("commit"), "to": e.get("to")})
         elif k == "render_ui":
             r = e.get("result") or {}
             out.append({"type": "render_ui", "args": e.get("args") or {}, "done": bool(r), "ok": True,
-                        "status": "", "at": r.get("ts")})
+                        "status": "", "at": r.get("ts"), "callId": e.get("callId")})
         elif k in ("bash", "apply_patch", "view_image"):
             r = e.get("result") or {}
             args = e["args"] if "_truncated" not in e["args"] else {"command": e["args"]["_truncated"]}
             entry = {"type": "tool", "name": k, "args": args, "done": bool(r), "ok": True, "status": "",
-                     "at": r.get("ts")}
+                     "at": r.get("ts"), "callId": e.get("callId")}
             if k == "bash" and r:
                 took = f"{float(r.get('duration_s') or 0):.1f}s"
                 ok = r.get("exit_code") == 0 and not r.get("killed")
@@ -463,6 +468,18 @@ class Controller:
                 return None
             return [ev for ev in self.buffer if ev["seq"] > last_seq]
 
+    def turn_stats(self, t0: float, calls_before: int, tools_before: int,
+                   bash_before: int) -> dict[str, Any]:
+        """Per-turn facts for the SSE turn_end event and the history journal: counts since the turn began."""
+        recorded = getattr(self.agent, "last_turn_stats", None)
+        if recorded is not None:
+            return dict(recorded)
+        m = self.agent.meta
+        return {"elapsed_s": round(time.time() - t0, 1), "model_calls": m["model_calls"] - calls_before,
+                "tool_calls": m["tool_calls"] - tools_before, "bash_calls": m["bash_calls"] - bash_before,
+                "failed_calls": getattr(self.agent, "_turn_failed_calls", 0),
+                "interrupted_calls": getattr(self.agent, "_turn_interrupted_calls", 0)}
+
     def state(self) -> dict[str, Any]:
         """What an interface shows around the conversation: the model, the context, the cost."""
         cfg, m = self.agent.cfg, self.agent.meta
@@ -618,7 +635,7 @@ class Controller:
             elif event in ("response.output_item.done", "response.completed", "response.reasoning_summary_part.done"):
                 self.emit({"type": "block_end"})
         elif kind == "tool_start":
-            self.emit({"type": "tool_start", "name": data["name"], "args": data["args"]})
+            self.emit({"type": "tool_start", "callId": data.get("callId"), "name": data["name"], "args": data["args"]})
             if data["name"] == "bash":
                 self.follow_output()
         elif kind == "tool_end":
@@ -627,7 +644,11 @@ class Controller:
             output, ok, status = str(data["result"]), True, ""
             if data["name"] == "bash":
                 output, ok, status = ui.bash_parts(output)
-            self.emit({"type": "tool_end", "name": data["name"], "output": clip(output), "ok": ok, "status": status})
+            interrupted = bool(data.get("interrupted")) or status == "interrupted"
+            self.emit({"type": "tool_end", "callId": data.get("callId"), "name": data["name"],
+                       "output": clip(output), "ok": ok,
+                       "status": "interrupted" if interrupted else status,
+                       **({"interrupted": True} if interrupted else {})})
         elif kind == "compaction_start":
             self.emit({"type": kind})
         elif kind in ("compaction", "compaction_failed"):
@@ -899,6 +920,8 @@ class Controller:
         self.mcp_refresh = None
         t0 = time.time()
         calls_before = self.agent.meta["model_calls"]
+        bash_before = self.agent.meta["bash_calls"]
+        self.agent.last_turn_stats = None
         kept: dict[str, Any] | None = None
 
         def stopped() -> None:
@@ -917,8 +940,16 @@ class Controller:
                 self.agent.save_transcript()
                 self.agent.save_meta()
 
+        def finish_turn() -> None:
+            if self.agent.meta["tool_calls"] > tools_before:
+                ready.wait()
+                self.report_changes(snap.get("commit"))
+            else:
+                finish_text()
+
         try:
-            status, summary = self.agent.submit(text, [p for p in parts if p], clear_cancel=False, on_cancel=stopped)
+            status, summary = self.agent.submit(text, [p for p in parts if p], clear_cancel=False,
+                                                on_cancel=stopped, on_finish=finish_turn)
         except (Cancelled, KeyboardInterrupt):
             self._said = ""
             pending = self.agent.take_pending()
@@ -933,10 +964,13 @@ class Controller:
                 self.report_changes(snap.get("commit"))
             else:
                 finish_text()
+            stats = self.turn_stats(t0, calls_before, tools_before, bash_before)
+            self.agent.journal("turn_end", status="interrupted", summary="", **stats)
             # the person's own messages as typed go back to the input (not_sent also holds shared `!` output)
             self._interrupted_event = {"type": "turn_end", "status": "interrupted", "summary": "",
                                        "not_sent": dropped, "give_back": list(self.queued),
-                                       "returned_images": returned_images, "kept": bool(kept)}
+                                       "returned_images": returned_images, "kept": bool(kept),
+                                       **stats}
             return False
         except SessionBusy:
             ready.wait()
@@ -949,22 +983,17 @@ class Controller:
         except Exception as exc:  # noqa: BLE001
             ready.wait()
             self.report_changes(snap.get("commit"))
-            self.emit({"type": "turn_end", "status": "error", "summary": repr(exc)})
+            self.emit({"type": "turn_end", "status": "error", "summary": repr(exc),
+                       **self.turn_stats(t0, calls_before, tools_before, bash_before)})
             return False
         finally:
             self.agent.tools_gate = None
-        if self.agent.meta["tool_calls"] > tools_before:
-            ready.wait()
-            self.report_changes(snap.get("commit"))
-        else:
-            finish_text()
-        elapsed_s = round(time.time() - t0, 1)
-        self.last_turn = {"elapsed_s": elapsed_s, "model_calls": self.agent.meta["model_calls"] - calls_before,
-                          "status": status}
-        self.emit({"type": "turn_end", "status": status, "summary": summary if status != "replied" else "",
-                   "elapsed_s": elapsed_s})
+        stats = self.turn_stats(t0, calls_before, tools_before, bash_before)
+        self.last_turn = {**stats, "status": status}
+        self.emit({"type": "turn_end", "status": status, "summary": summary if status not in ("replied", "done") else "",
+                   **stats})
         hooks.run_event("post_turn", {"session": self.dir.name, "cwd": str(self.cwd), "status": status,
-                                      "elapsed_s": elapsed_s}, cwd=self.cwd, blocking=False)
+                                      "elapsed_s": stats["elapsed_s"]}, cwd=self.cwd, blocking=False)
         if status in ("replied", "done") and not self.titling and session.auto_titles():
             self.titling = True                           # one try per session opened: a failed one is not repeated
             threading.Thread(target=self.name, name="freehand-title", daemon=True).start()
